@@ -3,9 +3,10 @@
 import { createHash } from 'node:crypto';
 import { beforeAll, describe, expect, inject, it } from 'vitest';
 
+import { ownerSession } from '../helpers/executions.ts';
 import { CLI_TIMEOUT_MS, compose, runScript, succeeded, type Result } from './env.ts';
 
-const { env, n8nUrl, mocksUrl, ownerEmail, ownerPassword } = inject('stack');
+const { env, n8nUrl, mocksUrl } = inject('stack');
 
 const EXPECTED = [
   ['fixwellCredClaude1', 'anthropicApi', 'Claude API'],
@@ -95,6 +96,26 @@ describe('credentials', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
   });
 });
 
+describe('a malformed credentials file', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
+  // What scripts/n8n/import-credentials-inner.sh relies on to notice a failed import.
+  it('makes the import exit with an error and changes nothing', async () => {
+    const file = '/tmp/credentials-malformed.json';
+    let result: Result;
+    try {
+      succeeded(await inN8n(['sh', '-c', `printf '{' >${file}`]));
+      result = await inN8n(['n8n', 'import:credentials', `--input=${file}`]);
+    } finally {
+      succeeded(await inN8n(['rm', '-f', file]));
+    }
+
+    expect(result.code).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain(
+      'An error occurred while importing credentials',
+    );
+    expect((await exportCredentials()).map(identity)).toEqual(EXPECTED);
+  });
+});
+
 /** A manual trigger followed by one GET: not committed, it exists for the length of a test. */
 function probeWorkflow(id: string, url: string): string {
   return JSON.stringify([
@@ -127,16 +148,7 @@ function probeWorkflow(id: string, url: string): string {
 
 // The CLI cannot delete a workflow; the REST API can, once it is archived.
 async function deleteWorkflow(id: string): Promise<void> {
-  const login = await fetch(`${n8nUrl}/rest/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ emailOrLdapLoginId: ownerEmail, password: ownerPassword }),
-  });
-  expect(login.status).toBe(200);
-  const cookie = login.headers
-    .getSetCookie()
-    .map((value) => value.split(';')[0])
-    .join('; ');
+  const cookie = await ownerSession();
 
   for (const [method, path] of [
     ['POST', `/rest/workflows/${id}/archive`],

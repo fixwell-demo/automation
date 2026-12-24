@@ -165,6 +165,8 @@ describe('the signature', () => {
     ['a timestamp that is a word', () => ({ timestamp: 'abc' })],
     ['a negative timestamp', () => ({ timestamp: '-5' })],
     ['a timestamp 301 s old', () => ({ timestamp: now() - 301 })],
+    // Not 301: a second passing on the way would bring that within the limit.
+    ['a timestamp 305 s ahead', () => ({ timestamp: now() + 305 })],
     [
       'the signature of another body',
       () => ({ timestamp: now(), signature: sign(inboundSecret(), now(), `${raw} `) }),
@@ -181,16 +183,10 @@ describe('the signature', () => {
     ['a leading no-break space', (time: number) => `\u00a0${String(time)}`],
     ['a plus sign', (time: number) => `+${String(time)}`],
     ['a fraction', (time: number) => `${String(time)}.0`],
-    ['an exponent', () => '1e9'],
+    // The current time, so that only its form can be what is refused.
+    ['an exponent', (time: number) => `${String(time / 1e9)}e9`],
   ])('is refused with %s in the timestamp', async (_name, timestamp) => {
     await expectUnauthorized(await postInquiry(raw, { timestamp: timestamp(now()) }));
-  });
-
-  it('is refused with a timestamp 301 s ahead', async () => {
-    // Right after a second begins, so that the server cannot reach the next one in time.
-    await expect.poll(() => Date.now() % 1000, { interval: 5, timeout: 3000 }).toBeLessThan(100);
-
-    await expectUnauthorized(await postInquiry(raw, { timestamp: now() + 301 }));
   });
 
   it.each([-290, 299])('is accepted with a timestamp %i s from now', async (offset) => {
@@ -259,7 +255,8 @@ describe('a repeated delivery', () => {
     const send = (id: string): Promise<Answer> => postInquiry({ ...event, id }, { keepId: true });
     expectAccepted(await send(event.id), event.id);
 
-    for (const id of [event.id.toUpperCase(), `urn:uuid:${event.id}`]) {
+    const spellings = [event.id.toUpperCase(), `urn:uuid:${event.id}`, `URN:UUID:${event.id}`];
+    for (const id of spellings) {
       const answer = await send(id);
 
       expect(answer.json).toEqual(duplicate(id));

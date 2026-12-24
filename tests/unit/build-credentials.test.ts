@@ -112,6 +112,30 @@ describe('build-credentials.cjs as a script', () => {
     expect(output).toBe('bad value [masked] and [masked] [masked] [masked] [masked] [masked]\n');
   });
 
+  const masked = (secrets: Partial<typeof ENV>, input: string): string =>
+    execFileSync(process.execPath, [SCRIPT, '--mask'], {
+      env: { ...env, ...secrets },
+      encoding: 'utf8',
+      input,
+    });
+
+  it('masks a secret also in the form it takes inside JSON', () => {
+    const secret = 'quote"back\\slash';
+    const input = `${secret} ${JSON.stringify({ apiKey: secret })}\n`;
+
+    expect(masked({ ANTHROPIC_API_KEY: secret }, input)).toBe('[masked] {"apiKey":"[masked]"}\n');
+  });
+
+  it('masks the whole of a secret that begins with another one', () => {
+    const secrets = { INBOUND_HMAC_SECRET: 'abc', OPS_APP_HMAC_SECRET: 'abcTAIL' };
+
+    expect(masked(secrets, 'abcTAIL abc\n')).toBe('[masked] [masked]\n');
+  });
+
+  it('leaves the text alone when a secret is empty', () => {
+    expect(masked({ SLACK_BOT_TOKEN: '' }, 'nothing secret\n')).toBe('nothing secret\n');
+  });
+
   it('fails on a missing variable, naming it and printing nothing else', () => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [SCRIPT], {
       env: { ...env, SLACK_BOT_TOKEN: '' },

@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
+import { ownerLogin } from '../helpers/executions.ts';
 import { compose, succeeded } from './env.ts';
 
-const { env, n8nUrl, mocksUrl, ownerEmail, ownerPassword } = inject('stack');
+const { env, n8nUrl, mocksUrl, ownerPassword } = inject('stack');
 
 const SERVICES = ['mocks', 'n8n', 'postgres', 'runners'];
 // Below the test timeout, so that a hanging command is named in the failure.
@@ -31,15 +32,8 @@ async function publishedPorts(): Promise<{ service: string; host: string; port: 
   );
 }
 
-const login = (password: string): Promise<Response> =>
-  fetch(`${n8nUrl}/rest/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ emailOrLdapLoginId: ownerEmail, password }),
-  });
-
 async function ownerCookie(): Promise<string> {
-  const response = await login(ownerPassword);
+  const response = await ownerLogin();
   expect(response.status).toBe(200);
   return response.headers
     .getSetCookie()
@@ -47,7 +41,8 @@ async function ownerCookie(): Promise<string> {
     .join('; ');
 }
 
-describe('n8n', () => {
+// Longer than the wait of a login that n8n refuses for coming too soon after others.
+describe('n8n', { timeout: 90_000 }, () => {
   it('is healthy', async () => {
     expect((await fetch(`${n8nUrl}/healthz`)).status).toBe(200);
   });
@@ -86,11 +81,11 @@ describe('n8n', () => {
   });
 
   it('logs the owner in with the configured password', async () => {
-    expect((await login(ownerPassword)).status).toBe(200);
+    expect((await ownerLogin()).status).toBe(200);
   });
 
   it('rejects a wrong owner password', async () => {
-    expect((await login(`${ownerPassword}x`)).status).toBe(401);
+    expect((await ownerLogin(`${ownerPassword}x`)).status).toBe(401);
   });
 
   // Needs the import, the publish and the Code node running on the external runner.

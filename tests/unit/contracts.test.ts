@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -351,15 +351,18 @@ describe('the inquiry.triaged contract', () => {
 });
 
 describe('the copies in the shared contracts folder', () => {
-  // That folder sits outside this repository and is not there in CI.
-  const shared = resolve(root, process.env.FIXWELL_LAB_CONTRACTS ?? '../fixwell-lab/contracts');
+  // That folder sits outside this repository, so it is compared only where its place is given.
+  const shared = process.env.FIXWELL_LAB_CONTRACTS;
 
-  it.skipIf(!existsSync(shared)).each(['inquiry.created.json', 'inquiry.triaged.json'])(
+  it.for(['inquiry.created.json', 'inquiry.triaged.json'])(
     '%s is byte-for-byte the same',
-    (file) => {
-      const here = readFileSync(join(root, 'contracts', file));
+    (file, { skip }) => {
+      if (!shared) skip('FIXWELL_LAB_CONTRACTS is not set');
+      else {
+        const here = readFileSync(join(root, 'contracts', file));
 
-      expect(here.equals(readFileSync(join(shared, file)))).toBe(true);
+        expect(here.equals(readFileSync(join(resolve(root, shared), file)))).toBe(true);
+      }
     },
   );
 });

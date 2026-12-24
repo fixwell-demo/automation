@@ -1,4 +1,4 @@
-// scripts/import-credentials.sh against a stand-in for `docker`: the script sent into the
+// scripts/import-credentials.sh against a stand-in for `docker`: the script it runs in the
 // container is run for real, with a stand-in for `n8n`.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,11 +9,11 @@ import { ROOT, run, type Result } from '../integration/env.ts';
 
 const DOCKER_STUB = `#!/bin/sh
 printf '%s\\n' "$*" >>"$STUB_LOG"
-if [ "$*" != 'compose exec -T n8n sh -s' ]; then
+if [ "$*" != 'compose exec -T n8n sh /fixwell/import-credentials-inner.sh' ]; then
   echo "stub: unexpected call: $*" >&2
   exit 64
 fi
-sed "s#/fixwell/#$STUB_BUILDER/#g" | sh -s
+sed "s#/fixwell/#$STUB_SCRIPTS/#g" "$STUB_SCRIPTS/import-credentials-inner.sh" | sh -s
 `;
 
 // Records the file it was given; on failure it echoes the content, as a worst case.
@@ -51,7 +51,7 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
         ...SECRETS,
         PATH: `${directory}${delimiter}${process.env['PATH'] ?? ''}`,
         STUB_LOG: log,
-        STUB_BUILDER: join(ROOT, 'scripts/n8n'),
+        STUB_SCRIPTS: join(ROOT, 'scripts/n8n'),
         STUB_IMPORT_EXIT: '0',
         ...stub,
       },
@@ -99,6 +99,8 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
     expect(result.stdout).toBe('');
     expect(result.stderr).toContain('stub: import refused');
     expect(result.stderr).toContain('"hmacSecret":"[masked]"');
+    // run() turns a secret that got through into ***, so this covers every one of them.
+    expect(`${result.stdout}${result.stderr}`).not.toContain('***');
     expect(existsSync(inputFile())).toBe(false);
   });
 

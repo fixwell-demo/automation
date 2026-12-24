@@ -25,13 +25,28 @@ export interface Execution {
 
 let session: Promise<string> | undefined;
 
-async function login(): Promise<string> {
-  const { n8nUrl, ownerEmail, ownerPassword } = inject('stack');
-  const response = await fetch(`${n8nUrl}/rest/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ emailOrLdapLoginId: ownerEmail, password: ownerPassword }),
-  });
+// n8n takes five logins a minute for one account, and all test files use the same one.
+const LOGIN_WAIT_MS = 70_000;
+const LOGIN_POLL_MS = 5_000;
+
+/** One login as the owner. An answer of "too many attempts" is waited out. */
+export async function ownerLogin(password = inject('stack').ownerPassword): Promise<Response> {
+  const { n8nUrl, ownerEmail } = inject('stack');
+  const deadline = Date.now() + LOGIN_WAIT_MS;
+  for (;;) {
+    const response = await fetch(`${n8nUrl}/rest/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ emailOrLdapLoginId: ownerEmail, password }),
+    });
+    if (response.status !== 429 || Date.now() >= deadline) return response;
+    await response.body?.cancel();
+    await sleep(LOGIN_POLL_MS);
+  }
+}
+
+async function cookieOfNewSession(): Promise<string> {
+  const response = await ownerLogin();
   await response.body?.cancel();
   if (response.status !== 200) throw new Error(`owner login: status ${String(response.status)}`);
   return response.headers
@@ -40,11 +55,16 @@ async function login(): Promise<string> {
     .join('; ');
 }
 
-/** The `data` member of the answer. Logs in once per test file. */
+/** The cookie of the owner. Logs in once per test file. */
+export function ownerSession(): Promise<string> {
+  session ??= cookieOfNewSession();
+  return session;
+}
+
+/** The `data` member of the answer. */
 async function get(path: string): Promise<unknown> {
-  session ??= login();
   const response = await fetch(`${inject('stack').n8nUrl}${path}`, {
-    headers: { cookie: await session },
+    headers: { cookie: await ownerSession() },
   });
   if (response.status !== 200) throw new Error(`GET ${path}: status ${String(response.status)}`);
   return ((await response.json()) as { data: unknown }).data;

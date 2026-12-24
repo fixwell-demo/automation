@@ -14,6 +14,7 @@ const EXPECTED = [
   ['fixwellCredHmacIn1', 'crypto', 'Website inbound HMAC'],
   ['fixwellCredHmacOp1', 'crypto', 'Ops app outbound HMAC'],
   ['fixwellCredHubspt1', 'hubspotAppToken', 'HubSpot private app'],
+  ['fixwellCredImap001', 'imap', 'Fixwell mailbox'],
   ['fixwellCredSlack01', 'slackApi', 'Slack bot'],
 ] as const;
 
@@ -25,6 +26,7 @@ const SECRET_FIELDS = [
   ['fixwellCredHubspt1', 'appToken', 'HUBSPOT_ACCESS_TOKEN'],
   ['fixwellCredSlack01', 'accessToken', 'SLACK_BOT_TOKEN'],
   ['fixwellCredAppDb01', 'password', 'APP_DB_PASSWORD'],
+  ['fixwellCredImap001', 'password', 'IMAP_PASSWORD'],
 ] as const;
 
 interface Exported {
@@ -72,7 +74,7 @@ const identity = ({ id, type, name }: Exported): string[] => [id, type, name];
 
 describe('credentials', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
   // Imported once by the global setup.
-  it('holds exactly the six, each with the value of its variable', async () => {
+  it('holds exactly the seven, each with the value of its variable', async () => {
     const credentials = await exportCredentials();
 
     expect(credentials.map(identity)).toEqual(EXPECTED);
@@ -83,6 +85,14 @@ describe('credentials', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
     }
     const claude = credentials.find((c) => c.id === 'fixwellCredClaude1');
     expect(claude?.data['url']).toBe(sha256('http://egress:8080/anthropic'));
+    const mailbox = credentials.find((c) => c.id === 'fixwellCredImap001');
+    expect(mailbox?.data).toMatchObject({
+      user: sha256('intake'),
+      host: sha256('mail'),
+      port: sha256('3143'),
+      secure: sha256('false'),
+      allowUnauthorizedCerts: sha256('false'),
+    });
   });
 
   it('updates them in place on a second import, without printing a value', async () => {

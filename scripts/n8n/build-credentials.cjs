@@ -2,7 +2,8 @@
 // container, so: CommonJS, Node built-ins only. The ids are fixed: workflows refer to them.
 //
 //   node build-credentials.cjs         the credentials as JSON (secret: only ever into a file)
-//   node build-credentials.cjs --list  "<id> (<type>)" per credential, no values
+//   node build-credentials.cjs --list  "<id> (<type>)" per credential, no values; a credential that
+//                                      is not created gets a line starting with "left out"
 //   node build-credentials.cjs --mask  standard input with the secret values masked
 'use strict';
 
@@ -61,18 +62,59 @@ const CREDENTIALS = [
   },
 ];
 
+// Optional, unlike those above: made when all of `group` is set, left out when none of it is.
+const MAILBOX = {
+  id: 'fixwellCredImap001',
+  name: 'Fixwell mailbox',
+  type: 'imap',
+  group: ['IMAP_HOST', 'IMAP_USER', 'IMAP_PASSWORD'],
+  secret: 'IMAP_PASSWORD',
+};
+
+const GROUP = 'IMAP_HOST, IMAP_USER and IMAP_PASSWORD';
+
+const hasMailbox = (env) => MAILBOX.group.every((variable) => env[variable]);
+
+/** The mailbox credential, or nothing. The port and the flag are checked either way. */
+function buildMailbox(env) {
+  const port = env.IMAP_PORT || '993';
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error('IMAP_PORT is not an integer from 1 to 65535');
+  }
+  const secure = env.IMAP_SECURE || 'true';
+  if (secure !== 'true' && secure !== 'false') throw new Error('IMAP_SECURE is not true or false');
+
+  const missing = MAILBOX.group.filter((variable) => !env[variable]);
+  if (missing.length === MAILBOX.group.length) return [];
+  if (missing.length > 0) {
+    throw new Error(`${missing.join(', ')} not set or empty: set all of ${GROUP}, or none`);
+  }
+  const { id, name, type } = MAILBOX;
+  const data = {
+    user: env.IMAP_USER,
+    password: env.IMAP_PASSWORD,
+    host: env.IMAP_HOST,
+    port: Number(port),
+    secure: secure === 'true',
+    allowUnauthorizedCerts: false,
+  };
+  return [{ id, name, type, data }];
+}
+
 function buildCredentials(env) {
-  return CREDENTIALS.map(({ id, name, type, variable, data }) => {
+  const required = CREDENTIALS.map(({ id, name, type, variable, data }) => {
     const value = env[variable];
     if (!value) throw new Error(`${variable} is not set or empty`);
     return { id, name, type, data: data(value) };
   });
+  return [...required, ...buildMailbox(env)];
 }
 
 // Each value both as it is and as it reads inside JSON, the longest first: a value that is part of
 // another one would otherwise leave the rest of that one behind.
 function mask(text, env) {
-  const forms = CREDENTIALS.map(({ variable }) => env[variable])
+  const forms = [...CREDENTIALS.map(({ variable }) => variable), MAILBOX.secret]
+    .map((variable) => env[variable])
     .filter(Boolean)
     .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]);
   return forms
@@ -83,6 +125,10 @@ function mask(text, env) {
 function main(mode) {
   if (mode === '--list') {
     for (const { id, type } of CREDENTIALS) process.stdout.write(`${id} (${type})\n`);
+    const mailbox = `${MAILBOX.id} (${MAILBOX.type})`;
+    process.stdout.write(
+      hasMailbox(process.env) ? `${mailbox}\n` : `left out ${mailbox}: ${GROUP} are not set\n`,
+    );
   } else if (mode === '--mask') {
     process.stdout.write(mask(require('node:fs').readFileSync(0, 'utf8'), process.env));
   } else {

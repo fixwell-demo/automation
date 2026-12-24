@@ -51,8 +51,11 @@ secret, the Claude API key, the HubSpot token, the Slack token and the applicati
 
 At every start the credentials are written with the instance encryption key
 (`N8N_ENCRYPTION_KEY`), in n8n's older storage format: the import runs before the server, and n8n
-creates its data key only when the server starts. n8n reads both formats. These six credentials
+creates its data key only when the server starts. n8n reads both formats. The imported credentials
 are therefore not covered by n8n's key rotation, and are replaced from `.env` at each start anyway.
+
+A seventh, for the inbound mailbox, is made only when the mailbox variables are set
+([below](#variables-on-the-server)).
 
 Removing a workflow file from the repository does not retire the workflow in production: the
 import only adds and publishes. Unpublish or archive it in the editor as well.
@@ -164,6 +167,12 @@ keeps its volumes:
 - `N8N_ENCRYPTION_KEY` is also stored in the `n8n-data` volume. With a different key n8n
   refuses to start and the deploy fails, and credentials stored under the old key cannot be
   read.
+
+The mailbox variables are not among them. `IMAP_HOST`, `IMAP_USER` and `IMAP_PASSWORD` are
+optional as a group, with `IMAP_PORT` (default `993`) and `IMAP_SECURE` (default `true`). With
+none of the three set, no mailbox credential is made. With only some of them set, or with a port
+or a flag that cannot be read, `automation` does not start. No workflow reads a mailbox yet, and
+the deployment has no mail server of its own.
 
 ## Testing the deployment locally
 

@@ -19,4 +19,4 @@ if [ "$status" != 0 ]; then
   exit "$status"
 fi
 
-node /fixwell/build-credentials.cjs --list | sed 's/^/imported /'
+node /fixwell/build-credentials.cjs --list | sed '/^left out /!s/^/imported /'

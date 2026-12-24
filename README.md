@@ -77,6 +77,10 @@ You need Docker with Compose, and Node 22.18 or newer.
    With the bundled mock server any made-up non-empty value works. Do not use real keys with
    the mock server, because it records what it receives.
 
+   The local mail server is started with `IMAP_USER` and `IMAP_PASSWORD`: keep the `IMAP_*`
+   values of `.env.example` and make up a password of letters and digits. A `.env` created before
+   these lines existed needs them added.
+
    The last required value is the password hash from the next step.
 
 3. Hash the owner password. It needs at least 12 characters and at most 72 bytes.
@@ -122,9 +126,11 @@ You need Docker with Compose, and Node 22.18 or newer.
    npm run down
    ```
 
-The mock server listens on `http://127.0.0.1:8089`. You can override the network range and
-the two host ports with `COMPOSE_SUBNET` (default `10.213.178.0/24`), `N8N_HOST_PORT`
-(default `5678`) and `MOCKS_HOST_PORT` (default `8089`). If you change `N8N_HOST_PORT`, set
+The mock server listens on `http://127.0.0.1:8089`, and the local mail server takes SMTP on
+port `3025` and serves its API on `8090`. You can override the network range and the host ports
+with `COMPOSE_SUBNET` (default `10.213.178.0/24`), `N8N_HOST_PORT` (default `5678`),
+`MOCKS_HOST_PORT` (default `8089`), `MAIL_SMTP_HOST_PORT` (default `3025`) and
+`MAIL_API_HOST_PORT` (default `8090`). If you change `N8N_HOST_PORT`, set
 `N8N_WEBHOOK_URL` (default `http://localhost:5678/`) to match, or the editor shows webhook
 addresses on the old port.
 
@@ -149,15 +155,15 @@ It runs three layers in order:
   under secret-looking keys, and email addresses outside `example.com`.
 - Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint including its
   command line, the event contracts and the table of inquiry cases (with a test that the cases
-  notice every rule of the contract), the signing helper, the credential builder, the migration
-  runner, the reset, the Code nodes of the error workflow and the run log, the deployment files, the
-  failure paths of the import scripts against a stub `docker`, and the masking of secrets in test
-  output. They do not need Docker.
+  notice every rule of the contract), the signing helper, the builder of test mail, the credential
+  builder, the migration runner, the reset, the Code nodes of the error workflow and the run log,
+  the deployment files, the failure paths of the import scripts against a stub `docker`, and the
+  masking of secrets in test output. They do not need Docker.
 - Integration tests (`npm run test:integration`): start the real stack with generated secrets. They
   check health, authentication on the editor API, which parts of the public API are switched off,
-  the imported and published webhook, request recording by the mock server, a database role without
-  superuser rights, non-root containers, loopback-only ports, the imported credentials, the outbound
-  address rules, the export round trip, the application database, the error workflow and the run
+  the imported and published webhook, request recording by the mock server, delivery to the local
+  mail server, a database role without superuser rights, non-root containers, loopback-only ports,
+  the imported credentials, the outbound address rules, the export round trip, the application database, the error workflow and the run
   log. The gate and pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed
   events and check the answers and what the mock server received.
 
@@ -165,7 +171,8 @@ The integration run needs Docker and takes a few minutes once the images are dow
 It uses a fixed project name and fixed ports, so run one at a time; a run that was
 interrupted is cleaned up by the next run.
 Set `KEEP_STACK=1` to keep the test stack running after a run whose startup succeeded. It
-listens on `http://127.0.0.1:15678` (n8n) and `http://127.0.0.1:18089` (mocks). Its owner
+listens on `http://127.0.0.1:15678` (n8n), `http://127.0.0.1:18089` (mocks) and, for the mail
+server, on `13025` (SMTP), `13143` (IMAP) and `18090` (API). Its owner
 password is generated for the run and not stored, so use it to inspect containers and
 webhooks, not to log in to the editor.
 

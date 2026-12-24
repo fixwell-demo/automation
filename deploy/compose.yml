@@ -42,6 +42,14 @@ services:
       # The application database: for the migrations of start.sh and the n8n credential.
       APP_DB_PASSWORD: ${APP_DB_PASSWORD}
 
+      # The mailbox of the intake, turned into a credential like the secrets above. All of host,
+      # user and password, or none: without them no mailbox credential is made.
+      IMAP_HOST: ${IMAP_HOST:-}
+      IMAP_PORT: ${IMAP_PORT:-}
+      IMAP_SECURE: ${IMAP_SECURE:-}
+      IMAP_USER: ${IMAP_USER:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+
       # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
       # default, set here so that it cannot change unnoticed.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'

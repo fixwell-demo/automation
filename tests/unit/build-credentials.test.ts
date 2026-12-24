@@ -35,6 +35,15 @@ fixwellCredSlack01 (slackApi)
 fixwellCredAppDb01 (postgres)
 `;
 
+const LEFT_OUT =
+  'left out fixwellCredImap001 (imap): IMAP_HOST, IMAP_USER and IMAP_PASSWORD are not set\n';
+
+const MAILBOX = {
+  IMAP_HOST: 'imap.example.com',
+  IMAP_USER: 'intake',
+  IMAP_PASSWORD: 'value-of-mailbox',
+};
+
 describe('buildCredentials', () => {
   it('maps each variable to its credential id, type, name and field', () => {
     expect(buildCredentials(ENV)).toEqual([
@@ -102,6 +111,66 @@ describe('buildCredentials', () => {
   });
 });
 
+describe('the optional mailbox credential', () => {
+  const mailbox = (variables: Record<string, string>): Credential | undefined =>
+    buildCredentials({ ...ENV, ...variables }).find((c) => c.id === 'fixwellCredImap001');
+
+  it.each<Record<string, string>>([{}, { IMAP_HOST: '', IMAP_USER: '', IMAP_PASSWORD: '' }])(
+    'is left out when the group is %j',
+    (variables) => {
+      expect(buildCredentials({ ...ENV, ...variables })).toEqual(buildCredentials(ENV));
+      expect(mailbox(variables)).toBeUndefined();
+    },
+  );
+
+  it('comes after the others, on TLS port 993 by default', () => {
+    const credentials = buildCredentials({ ...ENV, ...MAILBOX, IMAP_PORT: '', IMAP_SECURE: '' });
+
+    expect(credentials.slice(0, -1)).toEqual(buildCredentials(ENV));
+    expect(credentials.at(-1)).toEqual({
+      id: 'fixwellCredImap001',
+      name: 'Fixwell mailbox',
+      type: 'imap',
+      data: {
+        user: 'intake',
+        password: 'value-of-mailbox',
+        host: 'imap.example.com',
+        port: 993,
+        secure: true,
+        allowUnauthorizedCerts: false,
+      },
+    });
+  });
+
+  it('takes the port and the plain connection of the local mail server', () => {
+    const data = mailbox({ ...MAILBOX, IMAP_PORT: '3143', IMAP_SECURE: 'false' })?.data;
+
+    expect(data).toMatchObject({ port: 3143, secure: false, allowUnauthorizedCerts: false });
+  });
+
+  it.each(['1', '65535'])('accepts port %s', (port) => {
+    expect(mailbox({ ...MAILBOX, IMAP_PORT: port })?.data['port']).toBe(Number(port));
+  });
+
+  it.each(['0', '65536', '-1', '99.5', '1e3', ' 993', 'imaps'])('refuses port %j', (port) => {
+    expect(() => mailbox({ ...MAILBOX, IMAP_PORT: port })).toThrow(
+      'IMAP_PORT is not an integer from 1 to 65535',
+    );
+  });
+
+  it.each(['TRUE', 'yes', '0'])('refuses IMAP_SECURE %j', (secure) => {
+    expect(() => mailbox({ ...MAILBOX, IMAP_SECURE: secure })).toThrow(
+      'IMAP_SECURE is not true or false',
+    );
+  });
+
+  // A typo must not wait for the day the mailbox is configured.
+  it('checks the port and the flag without a mailbox too', () => {
+    expect(() => mailbox({ IMAP_PORT: 'imaps' })).toThrow('IMAP_PORT');
+    expect(() => mailbox({ IMAP_SECURE: 'yes' })).toThrow('IMAP_SECURE');
+  });
+});
+
 describe('build-credentials.cjs as a script', () => {
   const env = { PATH: process.env['PATH'], ...ENV };
 
@@ -117,7 +186,43 @@ describe('build-credentials.cjs as a script', () => {
       encoding: 'utf8',
     });
 
-    expect(output).toBe(LISTING);
+    expect(output).toBe(`${LISTING}${LEFT_OUT}`);
+  });
+
+  it('lists the mailbox credential as created when the group is set, without a value', () => {
+    const output = execFileSync(process.execPath, [SCRIPT, '--list'], {
+      env: { ...env, ...MAILBOX },
+      encoding: 'utf8',
+    });
+
+    expect(output).toBe(`${LISTING}fixwellCredImap001 (imap)\n`);
+  });
+
+  it('masks the mailbox password, and not the host or the login', () => {
+    const output = execFileSync(process.execPath, [SCRIPT, '--mask'], {
+      env: { ...env, ...MAILBOX },
+      encoding: 'utf8',
+      input: 'intake at imap.example.com used value-of-mailbox\n',
+    });
+
+    expect(output).toBe('intake at imap.example.com used [masked]\n');
+  });
+
+  it.each([
+    [{ IMAP_HOST: 'imap.example.com' }, 'IMAP_USER, IMAP_PASSWORD'],
+    [{ IMAP_PASSWORD: 'value-of-mailbox' }, 'IMAP_HOST, IMAP_USER'],
+    [{ ...MAILBOX, IMAP_USER: '' }, 'IMAP_USER'],
+  ])('fails on a partly set mailbox group %j, naming %s and no value', (mailbox, missing) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [SCRIPT], {
+      env: { ...env, ...mailbox },
+      encoding: 'utf8',
+    });
+
+    expect(status).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toBe(
+      `${missing} not set or empty: set all of IMAP_HOST, IMAP_USER and IMAP_PASSWORD, or none\n`,
+    );
   });
 
   it('masks the secrets in the text on its standard input', () => {

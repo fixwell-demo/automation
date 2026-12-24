@@ -50,6 +50,12 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
       {
         ...process.env,
         ...SECRETS,
+        // A mailbox set in the shell that runs the tests must not change what is printed.
+        IMAP_HOST: '',
+        IMAP_USER: '',
+        IMAP_PASSWORD: '',
+        IMAP_PORT: '',
+        IMAP_SECURE: '',
         PATH: `${directory}${delimiter}${process.env['PATH'] ?? ''}`,
         STUB_LOG: log,
         STUB_SCRIPTS: join(ROOT, 'scripts/n8n'),
@@ -86,12 +92,25 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
         'imported fixwellCredHubspt1 (hubspotAppToken)',
         'imported fixwellCredSlack01 (slackApi)',
         'imported fixwellCredAppDb01 (postgres)',
+        'left out fixwellCredImap001 (imap): IMAP_HOST, IMAP_USER and IMAP_PASSWORD are not set',
         '',
       ].join('\n'),
       stderr: '',
     });
     expect(readFileSync(`${log}.mode`, 'utf8').trim()).toBe('-rw-------');
     expect(existsSync(inputFile())).toBe(false);
+  });
+
+  it('creates the mailbox credential when its variables are set', async () => {
+    const result = await importCredentials({
+      IMAP_HOST: 'imap.example.com',
+      IMAP_USER: 'intake',
+      IMAP_PASSWORD: 'value-of-mailbox',
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('\nimported fixwellCredImap001 (imap)\n');
+    expect(result.stdout).not.toContain('left out');
   });
 
   it('propagates a failed import, masked, and still removes the file', async () => {

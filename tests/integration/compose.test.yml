@@ -1,0 +1,6 @@
+# Added to compose.yml for the integration tests only (COMPOSE_FILE, see env.ts).
+services:
+  mail:
+    ports:
+      # To ask which messages are still unread: the mail server's API does not say.
+      - 127.0.0.1:${MAIL_IMAP_HOST_PORT:?}:3143

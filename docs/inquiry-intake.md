@@ -247,6 +247,12 @@ Known limitations:
 | Slack bot             | `SLACK_BOT_TOKEN`      |
 | Fixwell app database  | `APP_DB_PASSWORD`      |
 
+A seventh, the mailbox login "Fixwell mailbox", is made from `IMAP_HOST`, `IMAP_USER` and
+`IMAP_PASSWORD`, with `IMAP_PORT` (default `993`) and `IMAP_SECURE` (default `true`). The three
+are optional as a group: with none of them set the credential is left out and the import says so,
+and with only some of them set it fails. Removing them later does not remove a credential that was
+already imported. No workflow uses it yet.
+
 The workflow files contain no secrets, only references to these credentials, and workflows cannot
 read environment variables.
 

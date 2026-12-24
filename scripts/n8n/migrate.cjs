@@ -69,7 +69,8 @@ function pendingMigrations(migrations, rows) {
   }
 
   const pending = migrations.filter(({ name }) => !applied.has(name));
-  const highest = Math.max(0, ...[...applied.keys()].map(number));
+  // -1 on an empty ledger, so that a file numbered 000 is not late.
+  const highest = Math.max(-1, ...[...applied.keys()].map(number));
   const late = pending.find(({ name }) => number(name) <= highest);
   if (late !== undefined) {
     throw new Error(
@@ -82,6 +83,10 @@ function pendingMigrations(migrations, rows) {
 /** Resolves with the names of the files applied now. */
 async function migrate(client, dir, log = () => {}) {
   const migrations = readMigrations(dir);
+  // The role's own timeouts (db/migrations) are for the workflows. Here they would cancel a long
+  // migration, and a second run that waits for the lock.
+  await client.query('SET statement_timeout = 0');
+  await client.query('SET lock_timeout = 0');
   // Held by the session: it spans the transactions, and ends with the connection at the latest.
   await client.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
   try {

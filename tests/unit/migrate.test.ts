@@ -30,6 +30,7 @@ interface Connection {
   on: (event: 'error', listener: (error: Error) => void) => unknown;
   connect: () => Promise<void>;
   end: () => Promise<void>;
+  listenerCount?: (event: 'error') => number;
 }
 
 const require = createRequire(import.meta.url);
@@ -109,7 +110,7 @@ describe('migrate', () => {
 
     expect(applied).toEqual(['001_first.sql', '002_second.sql']);
     expect(lines).toEqual(['applied 001_first.sql', 'applied 002_second.sql']);
-    const statements = client.texts().slice(3, -1);
+    const statements = client.texts().slice(5, -1);
     const record = 'INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)';
     expect(statements).toEqual([
       ...['BEGIN', 'SELECT 1;', record, 'COMMIT'],
@@ -124,7 +125,7 @@ describe('migrate', () => {
 
     await expect(migrate(client, directory)).rejects.toThrow('001_first.sql');
 
-    expect(client.texts().slice(3, -1)).toEqual(['BEGIN', 'SELECT 1;', 'ROLLBACK']);
+    expect(client.texts().slice(5, -1)).toEqual(['BEGIN', 'SELECT 1;', 'ROLLBACK']);
   });
 
   it('skips what is already applied', async () => {
@@ -186,10 +187,35 @@ describe('migrate', () => {
 
     await migrate(client, directory);
 
-    expect(client.calls[0]?.text).toBe('SELECT pg_advisory_lock($1)');
+    const lock = client.calls[2];
+    expect(lock?.text).toBe('SELECT pg_advisory_lock($1)');
     expect(client.calls.at(-1)?.text).toBe('SELECT pg_advisory_unlock($1)');
-    expect(client.calls[0]?.values).toHaveLength(1);
-    expect(client.calls.at(-1)?.values).toEqual(client.calls[0]?.values);
+    expect(lock?.values).toHaveLength(1);
+    expect(client.calls.at(-1)?.values).toEqual(lock?.values);
+  });
+
+  // The role has short timeouts, meant for the workflows: they would cancel a long migration, and
+  // a second run waiting for the lock.
+  it('turns the timeouts of the role off before anything else', async () => {
+    const client = stubClient();
+
+    await migrate(client, directory);
+
+    expect(client.texts().slice(0, 3)).toEqual([
+      'SET statement_timeout = 0',
+      'SET lock_timeout = 0',
+      'SELECT pg_advisory_lock($1)',
+    ]);
+  });
+
+  it('applies a file numbered 000 to an empty database', async () => {
+    file('000_zero.sql', 'SELECT 0;\n');
+
+    expect(await migrate(stubClient(), directory)).toEqual([
+      '000_zero.sql',
+      '001_first.sql',
+      '002_second.sql',
+    ]);
   });
 
   it('releases the lock when a file fails', async () => {
@@ -237,14 +263,15 @@ describe('migrate', () => {
       }
       query(text: string): Promise<QueryResult> {
         if (text !== 'SELECT 1;\n') return Promise.resolve({ rows: [] });
-        // Throws here and now if nothing listens.
-        this.emit('error', new Error('Connection terminated unexpectedly'));
+        // Throws here and now if nothing listens, and that error would be the one reported.
+        this.emit('error', new Error('emitted: socket closed'));
         return Promise.reject(new Error('Connection terminated unexpectedly'));
       }
     }
     const config = settings({ APP_DB_PASSWORD: 'value-of-app' });
     const client = await connect(Dropping, config, { timeoutMs: 0, delayMs: 0 });
 
+    expect(client.listenerCount?.('error')).toBeGreaterThan(0);
     await expect(migrate(client as Connection & Client, directory)).rejects.toThrow(
       '001_first.sql failed: Connection terminated unexpectedly',
     );
@@ -397,13 +424,14 @@ describe('reset', () => {
     await reset(client, directory, NOW);
 
     const texts = client.texts();
-    expect(texts.slice(0, 3)).toEqual([
+    expect(texts.slice(0, 4)).toEqual([
       'BEGIN',
       "SET LOCAL lock_timeout = '10s'",
+      "SET LOCAL statement_timeout = '30s'",
       'TRUNCATE processed_events, intake_runs, workflow_failures RESTART IDENTITY',
     ]);
     expect(texts.at(-1)).toBe('COMMIT');
-    expect(texts).toHaveLength(6);
+    expect(texts).toHaveLength(7);
   });
 
   it('passes every value as a parameter, with the time resolved from the offset', async () => {
@@ -424,19 +452,23 @@ describe('reset', () => {
     ]);
   });
 
-  it('says that the tables are in use when the lock does not come', async () => {
+  it.each([
+    ['55P03', 'canceling statement due to lock timeout', 'in use (lock timeout)'],
+    ['57014', 'canceling statement due to statement timeout', 'too long (statement timeout)'],
+  ])('explains SQLSTATE %s and rolls back', async (code, message, explanation) => {
     const texts: string[] = [];
     const client: Client = {
       query: (text) => {
         texts.push(text);
         if (!text.startsWith('TRUNCATE')) return Promise.resolve({ rows: [] });
-        const error = new Error('canceling statement due to lock timeout');
-        return Promise.reject(Object.assign(error, { code: '55P03' }));
+        return Promise.reject(Object.assign(new Error(message), { code }));
       },
     };
 
-    await expect(reset(client, directory, NOW)).rejects.toThrow('in use');
+    const failure = reset(client, directory, NOW);
 
+    await expect(failure).rejects.toThrow(explanation);
+    await expect(failure).rejects.toThrow('nothing was changed');
     expect(texts.at(-1)).toBe('ROLLBACK');
   });
 
@@ -500,6 +532,9 @@ describe('reset', () => {
       expect(run['deal_ok']).toBe(
         run['contact_ok'] === true ? !steps.includes('hubspot_deal') : null,
       );
+      // A failed contact means that the deal is skipped, not that it failed.
+      expect(steps.includes('hubspot_contact') && steps.includes('hubspot_deal')).toBe(false);
+      expect(run['deal_ok'] === null).toBe(run['contact_ok'] === false);
       expect(run['slack_ok']).toBe(!steps.includes('slack'));
       expect(run['forward_ok']).toBe(!steps.includes('ops_app'));
       expect(run['result']).toBe(steps.length === 0 ? 'ok' : 'error');

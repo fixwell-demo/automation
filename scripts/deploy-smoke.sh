@@ -327,8 +327,25 @@ database() {
   compose exec -T automation node -e "$database_script" "$@"
 }
 
+# The workflow writes its run row last, after the mock has everything: a row that arrives after the
+# tables are changed below would fail the check.
+wait_for_run_row() {
+  ref=$(printf '%s' "$id" | cut -c1-8)
+  deadline=$(($(date +%s) + 60))
+  while :; do
+    held=$(database) || fail "the application database: $held"
+    case $(printf '%s\n' "$held" | awk -F ' [|] ' '{ print $3 }') in
+      *"$ref"*) break ;;
+    esac
+    [ "$(date +%s)" -lt "$deadline" ] || fail "no run row for $ref after 60s: $held"
+    sleep 2
+  done
+  step 'the run of the signed inquiry is recorded'
+}
+
 assert_database_and_reset() {
   tables=intake_runs,processed_events,workflow_failures
+  wait_for_run_row
   before=$(database dirty) || fail "the application database: $before"
   # processed_events also holds the ids of the inquiries posted above.
   case $before in

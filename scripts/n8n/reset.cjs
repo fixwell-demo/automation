@@ -11,7 +11,11 @@ const { join } = require('node:path');
 
 const { run, transaction } = require('./migrate.cjs');
 
-const LOCK_NOT_AVAILABLE = '55P03';
+// SQLSTATE of the two ways a reset is cancelled.
+const CANCELLED = {
+  '55P03': 'the application tables are in use (lock timeout)',
+  57014: 'the reset took too long (statement timeout)',
+};
 
 // The column names of the statements come from here, never from a fixture file.
 const TABLES = [
@@ -59,7 +63,9 @@ async function reset(client, dir, now) {
   // Read and checked before the database is touched.
   const tables = TABLES.map((spec) => ({ ...spec, rows: readRows(dir, spec, now) }));
   await transaction(client, async () => {
+    // Over the role's own timeouts, which are shorter: a held table ends in the lock timeout.
     await client.query("SET LOCAL lock_timeout = '10s'");
+    await client.query("SET LOCAL statement_timeout = '30s'");
     await client.query(
       'TRUNCATE processed_events, intake_runs, workflow_failures RESTART IDENTITY',
     );
@@ -70,10 +76,8 @@ async function reset(client, dir, now) {
       for (const values of rows) await client.query(insert, values);
     }
   }).catch((error) => {
-    if (error.code !== LOCK_NOT_AVAILABLE) throw error;
-    throw new Error('the application tables are in use (lock timeout): nothing was changed', {
-      cause: error,
-    });
+    if (!Object.hasOwn(CANCELLED, error.code)) throw error;
+    throw new Error(`${CANCELLED[error.code]}: nothing was changed`, { cause: error });
   });
 }
 

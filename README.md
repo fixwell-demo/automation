@@ -95,6 +95,12 @@ the two host ports with `COMPOSE_SUBNET` (default `10.213.178.0/24`), `N8N_HOST_
 `N8N_WEBHOOK_URL` (default `http://localhost:5678/`) to match, or the editor shows webhook
 addresses on the old port.
 
+## Deployment
+
+CI builds an image with the workflows inside and deploys it with `deploy/compose.yml`. Only the
+production webhooks are public. [docs/deployment.md](docs/deployment.md) lists the variables the
+server needs and how to test the deployment locally.
+
 ## Tests
 
 One command runs everything:

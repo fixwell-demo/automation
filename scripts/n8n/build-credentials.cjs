@@ -5,6 +5,9 @@
 //   node build-credentials.cjs --list  "<id> (<type>)" per credential, no values; a credential that
 //                                      is not created gets a line starting with "left out"
 //   node build-credentials.cjs --mask  standard input with the secret values masked
+//   node build-credentials.cjs --has-mailbox
+//                                      "yes" or "no": whether the mailbox credential is created,
+//                                      for the scripts that publish the workflows
 'use strict';
 
 const CREDENTIALS = [
@@ -132,6 +135,8 @@ function main(mode) {
     process.stdout.write(
       hasMailbox(process.env) ? `${mailbox}\n` : `left out ${mailbox}: ${GROUP} are not set\n`,
     );
+  } else if (mode === '--has-mailbox') {
+    process.stdout.write(hasMailbox(process.env) ? 'yes\n' : 'no\n');
   } else if (mode === '--mask') {
     process.stdout.write(mask(require('node:fs').readFileSync(0, 'utf8'), process.env));
   } else {

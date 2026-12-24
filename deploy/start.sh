@@ -51,6 +51,13 @@ listing=$(list_ids "$workflows") || fail "could not read the workflow ids from $
 ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 [ -n "$ids" ] || fail "no workflow ids were read from $workflows"
 
+mailbox=yes
+if printf '%s\n' "$ids" | grep -qxF "$MAILBOX_WORKFLOW_ID"; then
+  mailbox=$(node "$(dirname -- "$0")/build-credentials.cjs" --has-mailbox </dev/null) || mailbox=''
+fi
+published=$(ids_to_publish "$ids" "$mailbox") ||
+  fail 'could not tell whether a mailbox is configured'
+
 # The script waits for Postgres to accept the application role.
 node "$(dirname -- "$0")/migrate.cjs" </dev/null ||
   fail 'migrating the application database failed'
@@ -72,7 +79,7 @@ output=$(n8n_cli import:workflow --separate --input="$workflows") ||
 $output"
 
 # Import leaves every workflow unpublished.
-for id in $ids; do
+for id in $published; do
   output=$(n8n_cli publish:workflow --id="$id") ||
     fail "publishing $id failed:
 $output"
@@ -84,14 +91,15 @@ $output"
 # The CLI mixes log lines into the list.
 active=$(printf '%s\n' "$output" | grep -E '^[A-Za-z0-9]{8,32}$') || active=''
 missing=''
-for id in $ids; do
+for id in $published; do
   printf '%s\n' "$active" | grep -qxF "$id" || missing="$missing $id"
 done
 [ -z "$missing" ] || fail "not active after publishing:$missing"
 
-for id in $ids; do
+for id in $published; do
   printf 'published %s\n' "$id"
 done
+[ "$published" = "$ids" ] || printf '%s\n' "$MAILBOX_LEFT_OUT"
 
 # The entrypoint of the base image; without arguments it starts the server.
 exec "${FIXWELL_SERVER:-/docker-entrypoint.sh}" "$@"

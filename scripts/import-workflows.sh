@@ -22,6 +22,8 @@ n8n_cli() {
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 [ -f scripts/lib/workflow-ids.sh ] || fail "scripts/lib/workflow-ids.sh is missing"
+# shellcheck source=scripts/lib/workflow-ids.sh
+. scripts/lib/workflow-ids.sh
 
 timeout=${PUBLISH_TIMEOUT_SECONDS:-60}
 # A leading zero would be read as octal by the arithmetic below.
@@ -40,12 +42,21 @@ ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 # An import without ids to publish would leave every workflow unpublished and still succeed.
 [ -n "$ids" ] || fail "no workflow ids were read from the n8n container"
 
+# Asked of the container, whose variables the credentials are made from.
+mailbox=yes
+if printf '%s\n' "$ids" | grep -qxF "$MAILBOX_WORKFLOW_ID"; then
+  mailbox=$(docker compose exec -T n8n node /fixwell/build-credentials.cjs --has-mailbox </dev/null) ||
+    mailbox=''
+fi
+published=$(ids_to_publish "$ids" "$mailbox") ||
+  fail 'could not tell whether a mailbox is configured'
+
 output=$(n8n_cli import:workflow --separate --input=/workflows) ||
   fail "import failed:
 $output"
 
 # Import leaves every workflow unpublished.
-for id in $ids; do
+for id in $published; do
   output=$(n8n_cli publish:workflow --id="$id") ||
     fail "publishing $id failed:
 $output"
@@ -64,7 +75,7 @@ while :; do
   active=$(printf '%s\n' "$listing" | grep -E '^[A-Za-z0-9]{8,32}$') || active=''
 
   missing=''
-  for id in $ids; do
+  for id in $published; do
     printf '%s\n' "$active" | grep -qxF "$id" || missing="$missing $id"
   done
   [ -n "$missing" ] || break
@@ -76,6 +87,7 @@ while :; do
   sleep 2
 done
 
-for id in $ids; do
+for id in $published; do
   printf 'published %s\n' "$id"
 done
+[ "$published" = "$ids" ] || printf '%s\n' "$MAILBOX_LEFT_OUT"

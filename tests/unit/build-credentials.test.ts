@@ -223,6 +223,21 @@ describe('build-credentials.cjs as a script', () => {
     expect(output).toBe(`${LISTING}fixwellCredImap001 (imap)\n`);
   });
 
+  // The publish scripts ask this, so that they and the credentials cannot disagree.
+  it.each([
+    ['yes', MAILBOX],
+    ['no', {}],
+    ['no', { IMAP_HOST: ' ', IMAP_USER: '', IMAP_PASSWORD: '\t' }],
+    ['no', { ...MAILBOX, IMAP_PASSWORD: ' ' }],
+  ])('answers "%s" to --has-mailbox for %o', (answer, variables) => {
+    const output = execFileSync(process.execPath, [SCRIPT, '--has-mailbox'], {
+      env: { PATH: process.env['PATH'], ...variables },
+      encoding: 'utf8',
+    });
+
+    expect(output).toBe(`${answer}\n`);
+  });
+
   it('masks the mailbox password, and not the host or the login', () => {
     const output = execFileSync(process.execPath, [SCRIPT, '--mask'], {
       env: { ...env, ...MAILBOX },

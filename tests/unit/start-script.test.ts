@@ -48,6 +48,10 @@ esac
 case "$2" in
   --list) echo 'stubCredential01 (stub)' ;;
   --mask) cat ;;
+  --has-mailbox)
+    echo "$STUB_HAS_MAILBOX"
+    exit "$STUB_HAS_MAILBOX_EXIT"
+    ;;
   *) echo '[]' ;;
 esac
 `;
@@ -58,6 +62,7 @@ printf 'server %s\\n' "$#" >>"$STUB_LOG"
 
 const FIRST = 'firstWorkflow001';
 const SECOND = 'secondWorkflow02';
+const MAILBOX = 'fixwellMailbox001';
 
 const REQUIRED = [
   'DB_POSTGRESDB_PASSWORD',
@@ -101,6 +106,8 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
         STUB_IMPORT_OUTPUT: 'stub: imported',
         STUB_IMPORT_EXIT: '0',
         STUB_PUBLISH_FAIL_ID: '',
+        STUB_HAS_MAILBOX: 'yes',
+        STUB_HAS_MAILBOX_EXIT: '0',
         STUB_ACTIVE: `Acquiring database migration lock...\n${FIRST}\n${SECOND}`,
         ...stub,
       },
@@ -247,6 +254,52 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('nameless.json: expected exactly one top-level "id" line');
     expect(calls()).toEqual([]);
+  });
+
+  describe('with the mailbox workflow', () => {
+    beforeEach(() => {
+      addWorkflow('third.json', { id: MAILBOX, name: 'Mailbox intake' });
+    });
+
+    it('publishes it when a mailbox is configured', async () => {
+      const result = await start({ STUB_ACTIVE: `${FIRST}\n${SECOND}\n${MAILBOX}` });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe(
+        `imported stubCredential01 (stub)\npublished ${FIRST}\npublished ${SECOND}\npublished ${MAILBOX}\n`,
+      );
+      expect(calls()).toContain(publish(MAILBOX));
+    });
+
+    it('imports but does not publish it without a mailbox, and says so', async () => {
+      const result = await start({ STUB_HAS_MAILBOX: 'no' });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `imported stubCredential01 (stub)\npublished ${FIRST}\npublished ${SECOND}\nnot published: Mailbox intake (no mailbox configured)\n`,
+        stderr: '',
+      });
+      expect(calls()).toEqual([
+        'migrate',
+        IMPORT_CREDENTIALS,
+        importCall(),
+        publish(FIRST),
+        publish(SECOND),
+        LIST_ACTIVE,
+        'server 0',
+      ]);
+    });
+
+    it.each<Record<string, string>>([{ STUB_HAS_MAILBOX: '' }, { STUB_HAS_MAILBOX_EXIT: '1' }])(
+      'changes no workflow when it cannot tell: %o',
+      async (stub) => {
+        const result = await start(stub);
+
+        expect(result.code).not.toBe(0);
+        expect(result.stderr).toContain('could not tell whether a mailbox is configured');
+        expect(calls()).not.toContain(importCall());
+      },
+    );
   });
 
   it('refuses to start without workflow files', async () => {

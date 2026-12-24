@@ -21,6 +21,10 @@ case "$*" in
     [ -z "$STUB_LIST_EMPTY" ] || exit 0
     sed "s#/workflows#$STUB_WORKFLOWS#g" | sh -s
     ;;
+  'node /fixwell/build-credentials.cjs --has-mailbox')
+    echo "$STUB_HAS_MAILBOX"
+    exit "$STUB_HAS_MAILBOX_EXIT"
+    ;;
   'n8n import:workflow --separate --input=/workflows')
     echo "$STUB_IMPORT_OUTPUT"
     exit "$STUB_IMPORT_EXIT"
@@ -41,8 +45,10 @@ esac
 
 const FIRST = 'firstWorkflow001';
 const SECOND = 'secondWorkflow02';
+const MAILBOX = 'fixwellMailbox001';
 
 const LIST_IDS = 'compose exec -T n8n sh -s';
+const HAS_MAILBOX = 'compose exec -T n8n node /fixwell/build-credentials.cjs --has-mailbox';
 const IMPORT = 'compose exec -T n8n n8n import:workflow --separate --input=/workflows';
 const publish = (id: string): string => `compose exec -T n8n n8n publish:workflow --id=${id}`;
 const LIST_ACTIVE = 'compose exec -T n8n n8n list:workflow --active=true --onlyId';
@@ -76,6 +82,8 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
         STUB_IMPORT_OUTPUT: 'stub: imported',
         STUB_IMPORT_EXIT: '0',
         STUB_PUBLISH_FAIL_ID: '',
+        STUB_HAS_MAILBOX: 'yes',
+        STUB_HAS_MAILBOX_EXIT: '0',
         STUB_ACTIVE: `${FIRST}\n${SECOND}`,
         ...stub,
       },
@@ -160,6 +168,54 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toBe(`not active after 2s: ${SECOND}\n`);
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  describe('with the mailbox workflow', () => {
+    beforeEach(() => {
+      addBoth();
+      addWorkflow('third.json', { id: MAILBOX, name: 'Mailbox intake' });
+    });
+
+    it('publishes it when a mailbox is configured', async () => {
+      const result = await importWorkflows({ STUB_ACTIVE: `${FIRST}\n${SECOND}\n${MAILBOX}` });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `published ${FIRST}\npublished ${SECOND}\npublished ${MAILBOX}\n`,
+        stderr: '',
+      });
+      expect(calls()).toEqual([
+        LIST_IDS,
+        HAS_MAILBOX,
+        IMPORT,
+        publish(FIRST),
+        publish(SECOND),
+        publish(MAILBOX),
+        LIST_ACTIVE,
+      ]);
+    });
+
+    it('imports but does not publish it without a mailbox, and says so', async () => {
+      const result = await importWorkflows({ STUB_HAS_MAILBOX: 'no' });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `published ${FIRST}\npublished ${SECOND}\nnot published: Mailbox intake (no mailbox configured)\n`,
+        stderr: '',
+      });
+      expect(calls()).not.toContain(publish(MAILBOX));
+    });
+
+    it.each<Record<string, string>>([{ STUB_HAS_MAILBOX: '' }, { STUB_HAS_MAILBOX_EXIT: '1' }])(
+      'changes no workflow when it cannot tell: %o',
+      async (stub) => {
+        const result = await importWorkflows(stub);
+
+        expect(result.code).not.toBe(0);
+        expect(result.stderr).toContain('could not tell whether a mailbox is configured');
+        expect(calls()).toEqual([LIST_IDS, HAS_MAILBOX]);
+      },
+    );
   });
 
   it('refuses to run without workflow files', async () => {

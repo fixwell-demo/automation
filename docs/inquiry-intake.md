@@ -33,18 +33,23 @@ the workflow cannot verify a signature over it. The timestamp must be within
 | 200    | `{"status":"duplicate","id":"..."}`             | this event id has been accepted before          |
 | 401    | `{"error":"invalid_signature"}`                 | any problem with the signature or the timestamp |
 | 422    | `{"error":"invalid_payload","details":["..."]}` | the body breaks the contract                    |
+| 503    | `{"error":"temporarily_unavailable"}`           | the duplicate check failed; send it again       |
 
 Each entry of `details` is a path and a rule name, for example `data.email: format`. Submitted
 values and unknown key names are not repeated back.
+
+The 503 is sent when the database statement of the duplicate check fails or times out. Nothing is
+processed then, so the sender may retry. When the task runner is down, n8n itself answers 500
+(`{"message":"Error in workflow"}`), and the event is not recorded as accepted either.
 
 The workflow checks the signature before it parses the body: up to that point it handles only
 the headers and the raw bytes. n8n itself does parse a body sent as `application/json` before
 the workflow starts, and answers 422 with its own message (`Failed to parse request body`) when
 that fails, whatever the signature.
 
-n8n refuses bodies over 1 MiB with 413 (`N8N_PAYLOAD_SIZE_MAX` in `compose.yml`), except
-`multipart/form-data`, which it parses under its own limits before the workflow runs. Files in
-such a body are limited to 1 MiB in all (`N8N_FORMDATA_FILE_SIZE_MAX`). n8n has no setting for its
+n8n refuses bodies over 1 MiB (`N8N_PAYLOAD_SIZE_MAX` in `compose.yml`) with an error status,
+except `multipart/form-data`, which it parses under its own limits before the workflow runs. Files
+in such a body are limited to 1 MiB in all (`N8N_FORMDATA_FILE_SIZE_MAX`). n8n has no setting for its
 other fields: up to 20 MiB of them are read before the request is refused. In a deployment, a cap
 for every content type belongs to the reverse proxy, and there is none yet.
 
@@ -67,8 +72,9 @@ for every content type belongs to the reverse proxy, and there is none yet.
 9. **Forward** a signed `inquiry.triaged` event
    ([`contracts/inquiry.triaged.json`](../contracts/inquiry.triaged.json)):
    `POST http://egress:8080/ops-app/api/webhooks/automation`.
-10. **Finish**: if the contact, deal, alert or forward step failed, the execution ends with an
-    error that names each failed step.
+10. **Record** the run, with masked values only, in the `intake_runs` table.
+11. **Finish**: if the contact, deal, alert, forward or record step failed, the execution ends with
+    an error that names each failed step.
 
 The contact upsert is keyed on the email address, which the workflow cannot verify. An inquiry
 submitted under someone else's address therefore overwrites the name, phone and postcode of that
@@ -117,16 +123,22 @@ operations app.
 | HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage |
 | Slack           | **masked** name, email and phone; service type, urgency, the model's summary (redacted, see below); notes; the event id and the deal link in the buttons                   |
 | Operations app  | the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                          |
+| Run log         | **masked** name and email; service type, urgency, classification source; outcome of each step; first eight characters of the event id; duration                            |
 
 When the classification is a fallback, the deal description holds the start of the redacted
 message. Slack does not show it.
 
 Redaction covers email addresses, phone-like numbers and the words of the customer's name only.
 
-Masking, for the alert and the deal name:
+Masking, for the alert, the deal name and the [run log](runs-and-errors.md):
 
-- **Name**: the first word and the initial of the last one (`Dana R.`). A single word becomes
-  its first character and `***`. An empty name, or one with `@` or a digit, becomes `[hidden]`.
+- **Name**: the first word and the initial of the last one (`Dana Reyes` becomes `Dana R.`). A
+  single word becomes its first character and `***` (`D***`). If the last word does not start with
+  a letter, only the first word is shown. The whole name becomes `[hidden]` when it contains `@` or
+  a digit, or when the first word is not plainly a name: up to 30 characters, letters with
+  apostrophes or hyphens inside, optionally a trailing dot, and no invisible characters. So
+  `Reyes,Dana Maria` and `Reyes, Dana` are hidden. `Reyes Dana` becomes `Reyes D.`: the order of
+  the words is not known.
 - **Email**: the first character, `***` and the domain (`d***@example.com`).
 - **Phone**: only digits, spaces and `+ ( ) - . /` are kept, and every digit but the last two
   becomes `*`. With fewer than four digits it shows `given, not shown`. A missing phone shows
@@ -164,47 +176,56 @@ exposure, but does not guarantee that no personal data gets through.
 | Slack           | 10 s                   | 2        | 1 s                   |
 | Operations app  | 10 s                   | 3        | 1 s                   |
 
+The run record is inserted once, without a retry, because repeating an insert after a slow answer
+could record the run twice.
+
 The whole execution is limited to 180 seconds. The deal create is not retried, because repeating
 it after a slow answer could make a second deal. A Slack answer with a success status but without
 `ok: true` counts as a failure and is not retried.
 
-| What fails                              | What still runs                                                                       | How the execution ends                                      |
-| --------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Claude                                  | everything, with the fallback; the alert says so                                      | success                                                     |
-| HubSpot contact                         | alert (`CRM sync failed`) and forward, with both CRM ids `null`; no deal is attempted | error naming `hubspot_contact`                              |
-| HubSpot deal                            | alert (`CRM sync failed`) and forward, with the contact id only                       | error naming `hubspot_deal`                                 |
-| Slack (error status or `ok` not `true`) | forward                                                                               | error naming `slack`                                        |
-| Operations app, after all attempts      | every other step has already run                                                      | error naming `ops_app`                                      |
-| Several of these                        | all remaining steps                                                                   | error naming each failed CRM, Slack and operations app step |
+| What fails                              | What still runs                                                                       | How the execution ends         |
+| --------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
+| Claude                                  | everything, with the fallback; the alert says so                                      | success                        |
+| HubSpot contact                         | alert (`CRM sync failed`) and forward, with both CRM ids `null`; no deal is attempted | error naming `hubspot_contact` |
+| HubSpot deal                            | alert (`CRM sync failed`) and forward, with the contact id only                       | error naming `hubspot_deal`    |
+| Slack (error status or `ok` not `true`) | forward                                                                               | error naming `slack`           |
+| Operations app, after all attempts      | every other step has already run                                                      | error naming `ops_app`         |
+| Run record                              | every other step has already run; the run is missing from the run log                 | error naming `run_log`         |
+| Several of these                        | all remaining steps                                                                   | error naming each failed step  |
 
 The error message reads `intake completed with failures: ` followed by the step names.
 
 n8n keeps the data of failed executions and does not store successful ones. This holds for the
-whole instance: both workflows say so, and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in
+whole instance: every workflow says so, and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in
 `compose.yml` is the default for any other one. Runs started by hand in the editor are still
 saved. The data of a failed execution includes the inquiry in clear. The stack prunes executions
-after 168 hours, or earlier when there are more than 2,000. An error workflow that reports
-failures will be added later.
+after 168 hours, or earlier when there are more than 2,000.
+
+A failed execution also starts the [error workflow](runs-and-errors.md#error-workflow), which
+records it and posts an alert, within the limits described there.
 
 ## Idempotency
 
-Duplicates are detected with n8n's Remove Duplicates node, on the event id in lower case and
-without a `urn:uuid:` prefix. The node keeps a bounded history of ids (n8n's default for the
-node).
+Duplicates are detected by event id, in lower case and without a `urn:uuid:` prefix, with one
+statement on a unique key in the application database:
+
+```sql
+WITH ins AS (INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted
+```
+
+The primary key decides, so of several deliveries of one id that arrive at the same moment exactly
+one is accepted.
 
 Known limitations:
 
-- Repeats that arrive one after another are caught. Two first deliveries of the same id that
-  arrive at the same moment can both be accepted.
-- The id is recorded before the 202. If a later step fails, the sender retrying the same event
-  gets `duplicate` and nothing is repaired.
-- An id that has dropped out of the history would be accepted again.
-
-The planned replacement is a unique-key insert in an application table.
+- The id is recorded before the 202 is sent and before the pipeline runs. If a later step fails,
+  the sender retrying the same event gets `duplicate` and nothing is repaired.
+- The [reset](runs-and-errors.md#reset), meant to run every night, empties the table. An id sent
+  before it is accepted again.
 
 ## Credentials and outbound calls
 
-`npm run up` creates five n8n credentials from environment variables:
+`npm run up` creates six n8n credentials from environment variables:
 
 | n8n credential        | Variable               |
 | --------------------- | ---------------------- |
@@ -213,11 +234,12 @@ The planned replacement is a unique-key insert in an application table.
 | Claude API            | `ANTHROPIC_API_KEY`    |
 | HubSpot private app   | `HUBSPOT_ACCESS_TOKEN` |
 | Slack bot             | `SLACK_BOT_TOKEN`      |
+| Fixwell app database  | `APP_DB_PASSWORD`      |
 
 The workflow files contain no secrets, only references to these credentials, and workflows cannot
 read environment variables.
 
-Every outbound call of this workflow goes to one host, `egress`, which is the mock server in the
+Every outbound HTTP call of this workflow goes to one host, `egress`, which is the mock server in the
 local and test stacks and, for now, in the deployment. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress`
 (`N8N_SSRF_ALLOWED_HOSTNAMES`) is the only private address that HTTP requests from workflow nodes
 may reach. Other kinds of node, such as a database node, are not covered by this protection. The

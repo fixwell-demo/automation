@@ -29,7 +29,9 @@ each part.
 | Google Sheets and Gmail steps                                  | planned                                                                                          |
 | Inbound email processed over IMAP                              | planned                                                                                          |
 | Sending domain with SPF, DKIM and DMARC                        | planned                                                                                          |
-| Error workflow, retries and a tested failure path              | planned                                                                                          |
+| Error workflow, retries and a tested failure path              | built, runs locally against mocks                                                                |
+| Public run log with masked values                              | built, runs locally                                                                              |
+| Application database with migrations and a reset to demo data  | built, runs locally                                                                              |
 
 Deployment to `flows.fixwelldemo.com` is automated from `main`
 ([docs/deployment.md](docs/deployment.md)). `showcase.yml` lists each feature and marks it
@@ -42,6 +44,12 @@ A signed webhook takes an inquiry, checks it against its contract, classifies it
 writes a HubSpot contact and deal, posts a Slack alert and forwards the result to the
 operations app. Locally, the mock server answers for all of these services.
 [How it works, what each service receives and how to try it](docs/inquiry-intake.md).
+
+## Run log and errors
+
+Accepted inquiries are recorded with masked values, failed executions are recorded and announced
+on Slack, and a public read-only endpoint serves both lists.
+[What is stored, the error workflow, the run log and the reset](docs/runs-and-errors.md).
 
 ## Running it locally
 
@@ -81,7 +89,8 @@ You need Docker with Compose, and Node 22.18 or newer.
 
 4. Keep `N8N_SECURE_COOKIE=false`, as set in `.env.example`, for local use over plain http.
 
-5. Start the stack, import the credentials, then import and publish the workflows:
+5. Start the stack, migrate the application database, import the credentials, then import and
+   publish the workflows:
 
    ```sh
    npm run up
@@ -90,6 +99,9 @@ You need Docker with Compose, and Node 22.18 or newer.
    The database roles and their passwords are set only when the database volume is first created.
    A volume created before `APP_DB_PASSWORD` or `DB_POSTGRESDB_PASSWORD` existed, or a changed
    database password, needs `docker compose down -v` once, which deletes the local n8n data.
+
+   With the stack running, `npm run db:migrate` applies new database migrations and
+   `npm run data:reset` puts the demo rows back.
 
 6. Open the editor at `http://localhost:5678`. Log in with `N8N_INSTANCE_OWNER_EMAIL` from
    `.env` (default `owner@example.com`) and the password you hashed.

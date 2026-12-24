@@ -6,34 +6,52 @@ The server side and the rules a project has to follow are described in the
 
 ## What is deployed
 
-`deploy/compose.yml` defines five services:
+`deploy/compose.yml` defines six services:
 
-| Service      | Purpose                                                                 |
-| ------------ | ----------------------------------------------------------------------- |
-| `automation` | n8n, built from `deploy/Dockerfile` with the workflows inside the image |
-| `postgres`   | the database, reachable only by the other services                      |
-| `db-init`    | runs at every start and exits: creates the `n8n` role and database      |
-| `runners`    | runs the code of Code nodes                                             |
-| `egress`     | the mock server, run from the same image as `automation`                |
+| Service      | Purpose                                                                                                             |
+| ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `automation` | n8n, built from `deploy/Dockerfile` with the workflows, migrations and demo data inside the image                   |
+| `postgres`   | the database server, reachable only by the other services                                                           |
+| `db-init`    | runs at every start and exits: creates the `n8n` and `fixwell_app` roles and their databases and sets the passwords |
+| `runners`    | runs the code of Code nodes                                                                                         |
+| `egress`     | the mock server, run from the same image as `automation`                                                            |
+| `reset`      | puts the demo data back and exits; in the `reset` profile, so `up` does not start it                                |
 
-Only paths under `https://flows.fixwelldemo.com/webhook/` are routed to n8n, limited per
-visitor to 5 requests a second with bursts of 20. The editor, `/rest`, `/api`, `/webhook-test/`
-and `/form` are not routed. The bare `/webhook/` path matches no webhook;
+The `/tmp` of `automation` is held in memory and limited to 64 MiB; uploaded files pass through it.
+
+### The proxy
+
+Only paths under `https://flows.fixwelldemo.com/webhook/` are routed to n8n. The editor, `/rest`,
+`/api`, `/webhook-test/` and `/form` are not routed. The bare `/webhook/` path matches no webhook;
 `N8N_ADDITIONAL_NON_UI_ROUTES` makes n8n answer it with 404 where it would otherwise serve the
-editor page.
+editor page. Two of the public paths take no signature: `/webhook/health` and the
+[run log](runs-and-errors.md#run-log-endpoint), `/webhook/runs`, which is read-only.
+
+| Router            | Paths                         | Limit per visitor                 |
+| ----------------- | ----------------------------- | --------------------------------- |
+| `automation`      | under `/webhook/`             | 5 requests a second, bursts of 20 |
+| `automation-runs` | starting with `/webhook/runs` | 2 requests a second, bursts of 10 |
+
+The run log has a tighter limit because every call runs a workflow, and n8n runs at most five
+production executions at once. The limit is per visitor: it does not cap what many visitors can
+send together.
 
 The proxy's network is shared with other projects on the server, so their containers can reach
 n8n's port and the task broker port directly. Both require a login or a token, apart from the
 webhooks, the health check and whatever else n8n serves without one.
 
-At every start the `automation` container creates the n8n credentials from its environment,
-imports the workflows in its image and publishes them, and only then starts n8n. A workflow edited
-in the deployed editor is overwritten at the next start. The same holds for the five credentials:
-they are rebuilt from `.env` at every start.
+### Start sequence
+
+At every start the `automation` container (`deploy/start.sh`) applies the
+[database migrations](runs-and-errors.md#migrations), creates the n8n credentials from its
+environment, imports the workflows in its image and publishes them, and only then starts n8n. A
+workflow edited in the deployed editor is overwritten at the next start. The same holds for the six
+credentials, which are rebuilt from `.env` at every start: the inbound and the outbound signing
+secret, the Claude API key, the HubSpot token, the Slack token and the application database login.
 
 At every start the credentials are written with the instance encryption key
 (`N8N_ENCRYPTION_KEY`), in n8n's older storage format: the import runs before the server, and n8n
-creates its data key only when the server starts. n8n reads both formats. These five credentials
+creates its data key only when the server starts. n8n reads both formats. These six credentials
 are therefore not covered by n8n's key rotation, and are replaced from `.env` at each start anyway.
 
 Removing a workflow file from the repository does not retire the workflow in production: the
@@ -44,6 +62,8 @@ import only adds and publishes. Unpublish or archive it in the editor as well.
 Real: the webhook, the signature check, validation, masking, redaction, the retries and the
 failure handling.
 
+Real too: the application database, the error workflow, the run log and the reset.
+
 Mocked: the Claude API, HubSpot, Slack and the operations app are answered by the bundled mock
 server (`egress`) on the project's private network, with fixed answers. No real account is
 connected, and the workflow sends nothing beyond that server, so no inquiry leaves the machine.
@@ -53,6 +73,7 @@ outside the project's network.
 
 Failed executions keep the inquiry in clear in n8n's database for about 168 hours
 (`EXECUTIONS_DATA_MAX_AGE` in `deploy/compose.yml`; pruning runs a little later than that).
+[Run log, error handling and reset](runs-and-errors.md) lists what else is stored.
 
 When real accounts exist, `egress` has to be replaced by a forwarding proxy with the same name.
 
@@ -77,9 +98,11 @@ A push to `main` runs CI. When all test jobs pass:
    waits for their health checks. If they do not become healthy, it puts the previous version
    back and the job fails. It does not undo changes made to the data volumes.
 4. The job then checks that the health webhook answers, that an unsigned request to
-   `/webhook/inquiry` is refused with 401 and `{"error":"invalid_signature"}`, and that the
-   editor is not served. This shows that both workflows are published and that the signature
-   check answers. It does not send a signed inquiry.
+   `/webhook/inquiry` is refused with 401 and `{"error":"invalid_signature"}`, that the
+   [run log](runs-and-errors.md#run-log-endpoint) answers 200 with a list and the CORS header for
+   the hub, and that the editor is not served. This shows that the three webhook workflows are
+   published, that the signature check answers and that the run log can be read. It does not send
+   a signed inquiry, so it shows nothing about new runs being recorded or about the reset.
 
 ## Variables on the server
 
@@ -124,7 +147,12 @@ made-up values: the mock records the headers it receives.
 `npm run owner:hash` prints the whole `N8N_INSTANCE_OWNER_PASSWORD_HASH=` line. Copy it with its
 single quotes: the hash contains `$`, which Compose would otherwise substitute.
 
-A changed `DB_POSTGRESDB_PASSWORD` is applied at the next deploy. `N8N_ENCRYPTION_KEY` and
+`APP_DB_PASSWORD` is the password of the role that owns the application database. A changed
+`DB_POSTGRESDB_PASSWORD` or `APP_DB_PASSWORD` is applied at the next deploy, because `db-init`
+sets both at every start. It also creates a missing role or database, so a data volume made before
+the application database existed gets it. This differs from the local stack, where the roles are
+created only with a new volume (see the [README](../README.md#running-it-locally)).
+`N8N_ENCRYPTION_KEY` and
 `POSTGRES_PASSWORD` must be settled before the first deploy, because even a failed first deploy
 keeps its volumes:
 
@@ -144,10 +172,15 @@ npm run deploy:smoke
 It needs Docker with Compose. It builds the image and starts `deploy/compose.yml` with generated
 secrets and a network of its own. It waits for both webhooks, sends a signed inquiry and checks
 that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
-requests for it. It also checks the database role, the container users, that no port is published and
-that `egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n,
-sends a second signed inquiry with the same checks, and removes everything again. It prints how
-long each start took, to compare with the 180 seconds the server waits. Set `KEEP_IMAGE=1` to keep the built image.
+requests for it. It checks that the run log lists the run of that inquiry, serves the failures and
+refuses an unknown skill. It then changes the three application tables, checks that `up` did not
+start `reset`, runs `docker compose run --rm -T reset` and checks that the tables and the run log
+hold the demo rows again. It also checks that each database role is refused by the other database,
+that the `n8n` role is not a superuser, the container users, that no port is published and that
+`egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n, sends
+a second signed inquiry, checks the mock server and the run log for it, and removes everything
+again. It prints how long each start took, to compare with the 180 seconds the server waits. Set
+`KEEP_IMAGE=1` to keep the built image.
 
 ## Reaching the editor
 
@@ -165,11 +198,19 @@ container can change at a deploy.
 
 ## Nightly reset
 
-The server can run a `reset` service every night. There is none yet. What the stack stores from
-inquiries is:
+The command for the server to run every night, from the project's Compose file:
+
+```sh
+docker compose run --rm -T reset
+```
+
+It leaves `processed_events` empty and `intake_runs` and `workflow_failures` holding the demo rows.
+The schedule is the server's and is not part of this repository. Details and exit codes are in
+[Run log, error handling and reset](runs-and-errors.md#reset).
+
+The reset does not clear:
 
 - failed executions in n8n's database, with the inquiry in clear, until pruned;
-- the duplicate-check history: hashes of the event ids already accepted;
 - the mock server's list of its last 200 requests, in memory, gone when `egress` restarts.
 
 ## Operating notes

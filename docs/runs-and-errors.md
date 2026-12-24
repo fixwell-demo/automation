@@ -1,0 +1,219 @@
+# Run log, error handling and reset
+
+The workflows record what they did in an application database, `fixwell`, which is separate from
+n8n's own database. It has its own role, `fixwell_app`, and neither role may connect to the
+other's database.
+
+## What is stored
+
+| Table               | Written by                     | What a row holds                                                                                                                                                                                                                                                                            |
+| ------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `processed_events`  | inquiry intake, before the 202 | the id of an accepted event, in lower case and without a `urn:uuid:` prefix, and when it was first seen                                                                                                                                                                                     |
+| `intake_runs`       | inquiry intake, at the end     | time; first eight characters of the event id; service type, urgency and classification source; masked name and masked email; whether the contact, deal, alert and forward steps succeeded (`deal_ok` is empty when no deal was attempted); the failed step names; duration; `ok` or `error` |
+| `workflow_failures` | error workflow                 | time, workflow name, execution id, last node and error message                                                                                                                                                                                                                              |
+
+The tables have no pruning of their own. Rows stay until the next [reset](#reset).
+
+An inquiry gets a row in `intake_runs` only when its execution reaches the end of the pipeline. A
+refused or duplicate request writes none, and neither does an execution that breaks off earlier.
+
+### Masking in the run log
+
+`intake_runs` holds no clear name or email address, and no phone number, message, summary or
+postcode. The "Mask" node of the intake decides what is left:
+
+- **Name**: the first word and the initial of the last one (`Dana Reyes` is stored as `Dana R.`).
+  The exact rule is in [the intake's privacy rules](inquiry-intake.md#privacy-rules). The first
+  name is therefore stored, and published, in full.
+- **Email**: the first character, `***` and the domain (`d***@example.com`). The public run log
+  shows the domain only when it is `example.com`; any other address is shown as `d***@***`,
+  because the sender chooses the domain.
+
+Masking works on the shape of the text. It cannot tell which word of a name is the first name, so
+`Reyes Dana` is stored as `Reyes D.`, and two names typed as one word, or any ordinary word typed
+first, are shown.
+
+The "Format" node of the runs workflow is a second guard: it leaves out a row whose masked name or
+email does not have the shape the intake gives them.
+
+### n8n's execution history
+
+n8n keeps its own record of executions in its database. All four workflows set successful runs not
+to be saved. Failed runs are saved. n8n prunes them after 168 hours, or earlier when there are more
+than 2,000 (`EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT` in both Compose
+files; pruning runs a little later than that).
+
+The data of a failed execution can contain the request as received: for the intake, the inquiry in
+clear. The instance owner can see it in the editor, which is not public. Runs started by hand in
+the editor are saved as well.
+
+## Reset
+
+`scripts/n8n/reset.cjs` puts the application database back to its demo data. In one transaction it
+empties `processed_events`, `intake_runs` and `workflow_failures`, restarts their row numbers, and
+inserts the rows of [`db/fixtures/`](../db/fixtures): six runs and one failure, dated relative to
+the moment of the reset. `processed_events` stays empty, so an event sent before the reset is
+accepted again.
+
+The fixtures are read and checked before the database is touched. Inside the transaction the lock
+timeout is 10 seconds and the statement timeout 30 seconds. When a table is held too long the
+reset gives up and nothing changes.
+
+| Exit code | Meaning                              |
+| --------- | ------------------------------------ |
+| 0         | done; it prints `reset done`         |
+| 78        | `APP_DB_PASSWORD` is not set         |
+| 1         | anything else; the reason is printed |
+
+Locally, with the stack running:
+
+```sh
+npm run data:reset
+```
+
+In the deployment it is the `reset` service, described in
+[Deployment](deployment.md#nightly-reset).
+
+The reset does not touch n8n's database, so credentials, workflows and the execution history stay
+as they are. The mock server's list of received requests is not cleared either.
+
+## Migrations
+
+The schema is in [`db/migrations/`](../db/migrations), in files named `NNN_<name>.sql`.
+`scripts/n8n/migrate.cjs` applies the files that are not yet recorded in `schema_migrations`, in
+order, each in a transaction of its own. Locally `npm run up` runs it, and `npm run db:migrate`
+runs it alone. In the deployment the start script of the image (`deploy/start.sh`) runs it before
+anything else changes, so a failing migration stops the start.
+
+- Each applied file is recorded with a checksum. A file edited after it was applied is refused:
+  add a new file instead. A new file with a number lower than one already applied is refused too.
+- A Postgres advisory lock makes two runs at the same time take turns.
+- `002_app_role_timeouts.sql` gives the application role a lock timeout of 5 seconds and a
+  statement timeout of 10 seconds, so that a workflow's query cannot wait without bound. The
+  migrator turns both off for its own session, so that they do not cancel a long migration or a
+  run waiting for the lock.
+
+## Error workflow
+
+`workflows/error-handler.json` runs when an execution of the inquiry intake or of the run log
+workflow fails: both name it in `settings.errorWorkflow`. The health workflow does not.
+
+It records one row in `workflow_failures` and posts one message to the Slack channel
+`#automation-alerts` with the workflow name, the last node, the execution id and the error
+message. In the local and test stacks, and in the deployment until a real account exists, the mock
+server receives that message. The recording and the alert do not depend on each other: if one
+fails, the other still happens. Neither is retried. If both fail, the only trace is n8n's stored
+execution.
+
+Before the message is stored or sent, the "Describe failure" node treats it as follows. Email
+addresses and long number sequences become `[redacted]`. Unless it is the intake's own message
+(`intake completed with failures: ...`), text in quotes becomes `[redacted]` too. It is put on one
+line and cut to 300 characters. The stack trace and the data of the failed execution are not
+taken. An unquoted name or other free text inside an error message would still be stored and sent
+to Slack. The public run log does not show such a message.
+
+Limits:
+
+- A workflow cancelled by its execution timeout may not reach the error workflow. In the n8n
+  version used here it did not when this was tried, so such a run is neither recorded nor
+  announced.
+- A failure of the webhook trigger node itself is neither recorded nor announced (the "Not a
+  webhook failure?" node). An anonymous caller can provoke one, for example with an unsigned body
+  over the size limit that is sent neither as JSON nor as a form, and could otherwise post to Slack and add to the
+  public failure list at will. The cost: a genuine fault inside the trigger node is visible only
+  in n8n's stored executions. Such a request still stores one failed execution, which counts
+  towards the pruning limit.
+- When the task runner is down, the intake fails at its first Code node and the sender gets 500
+  `{"message":"Error in workflow"}` after about 20 seconds
+  (`N8N_RUNNERS_TASK_REQUEST_TIMEOUT`). The event is not recorded as accepted, so it can be sent
+  again. The error workflow needs no runner for its fallback node, "Failure details": it still
+  records and announces the failure, with the message `error details unavailable`.
+- There is no de-duplication or cap on alerts. A fault that fails every execution posts one alert
+  per failed execution.
+- The error workflow has no error workflow of its own. Its own failed runs are stored in n8n's
+  history.
+- The run log workflow answers 503 instead of failing when its database query or its Code nodes
+  cannot run. Such faults store no execution and raise no alert: only a check from outside would
+  notice them.
+- A 503 from the intake's duplicate check is not recorded or announced either.
+
+## Run log endpoint
+
+```
+GET /webhook/runs?skill=<slug>
+```
+
+The endpoint is public and read-only (`workflows/runs.json`). The response follows
+[`contracts/runs.schema.json`](../contracts/runs.schema.json): at most the 50 newest rows, newest
+first, with times in UTC.
+
+| `skill`                   | Rows read           | `input`                             | `output`                                               |
+| ------------------------- | ------------------- | ----------------------------------- | ------------------------------------------------------ |
+| `n8n-ai-inquiry-triage`   | `intake_runs`       | service type, masked name and email | service type, urgency and classification source        |
+| `hubspot-crm-integration` | `intake_runs`       | the same                            | contact `ok` or `failed`; deal `ok`, `failed`, skipped |
+| `slack-integration`       | `intake_runs`       | the same                            | `alert posted` or `alert failed`                       |
+| `workflow-error-handling` | `workflow_failures` | workflow name and last node         | the intake's own message, or `unhandled error in ...`  |
+
+`duration_ms` and `result` of an intake run are the stored values. A failure has `duration_ms` 0
+and `result` `error`. A stored error message is published only when it is the intake's own, which
+names its failed steps. Any other is replaced by `unhandled error in <last node>`.
+
+With the demo data, one entry of `n8n-ai-inquiry-triage` looks like this:
+
+```json
+{
+  "skill": "n8n-ai-inquiry-triage",
+  "runs": [
+    {
+      "at": "2026-12-24T09:15:00.000Z",
+      "input": "plumbing inquiry from Dana R. (d***@example.com)",
+      "output": "classified plumbing, emergency (model)",
+      "duration_ms": 2140,
+      "result": "ok"
+    }
+  ]
+}
+```
+
+| Request                                                     | Status | Body                                  |
+| ----------------------------------------------------------- | ------ | ------------------------------------- |
+| a served skill                                              | 200    | `{"skill":"...","runs":[...]}`        |
+| `skill` missing, repeated, not a slug or over 64 characters | 400    | `{"error":"invalid_skill"}`           |
+| a slug that is not served                                   | 404    | `{"error":"unknown_skill"}`           |
+| the database or the task runner is unavailable              | 503    | `{"error":"temporarily_unavailable"}` |
+
+Another method is not served. Without an `Origin` header n8n answers 404; with one it answers with
+an error of its own. No workflow runs either way.
+
+- **CORS**: the allowed origin is `https://fixwelldemo.com`. A request from another origin gets
+  the same header naming that origin, so its browser does not hand it the response. This limits
+  browsers only: anyone can fetch the endpoint directly.
+- **Headers**: `Content-Type: application/json; charset=utf-8`, and `Cache-Control: public,
+max-age=30` on a 200, `no-store` on the others. The former helps only when a cache is in front.
+- **Input**: only `skill` is read. It chooses between fixed SQL statements, so nothing from the
+  request reaches SQL.
+- **Request bodies**: a node that runs in n8n's main process keeps only `skill`, before the first
+  Code node. `/webhook/health` likewise keeps nothing of the request. Otherwise a deeply nested
+  JSON body would stall the hand-over to the task runner for 20 seconds per request.
+- **Rate limit**: in the deployment the proxy limits this path per visitor
+  ([Deployment](deployment.md#the-proxy)). The local stack has no rate limit.
+
+## Tests
+
+- `tests/integration/app-database.test.ts`: columns, keys and owner of the tables, the isolation
+  of the two database roles, a repeated migration and the reset.
+- `tests/integration/intake-gate.test.ts`: duplicates, also concurrent ones, and the 503 while the
+  table is unusable or locked or the credential is missing.
+- `tests/integration/intake-pipeline.test.ts`: the masked run row and what happens when it cannot
+  be written.
+- `tests/integration/error-handler.test.ts`: what is recorded and announced, trigger failures,
+  a refused alert, a failed insert and a stopped task runner.
+- `tests/integration/runs.test.ts`: the answers per skill, masking, status codes, headers, other
+  methods, request bodies and an unreadable database.
+- `tests/unit/migrate.test.ts`: the migrator and the reset against a stand-in database client.
+- `tests/unit/error-handler-code.test.ts` and `tests/unit/runs-code.test.ts`: the code of the
+  Code nodes, run from the workflow files.
+- `npm run deploy:smoke`: the run log, the reset and the database isolation on the deployment's
+  Compose file ([Deployment](deployment.md#testing-the-deployment-locally)).
+
+The error workflow's behaviour on an execution timeout is not covered by a test.

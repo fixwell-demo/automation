@@ -1,0 +1,67 @@
+# Read by the hub: one entry per feature this project demonstrates.
+project: automation
+entries:
+  - skill: n8n-self-hosted
+    title: Self-hosted n8n with workflows as code and an automated import
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: n8n-ai-inquiry-triage
+    title: Inquiry intake with masking and AI classification in n8n
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: hubspot-crm-integration
+    title: HubSpot contacts and deals created from inquiries
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: slack-integration
+    title: Slack alerts with action buttons
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: google-workspace-apis
+    title: Google Sheets and Gmail steps
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: inbound-email-imap
+    title: Inbound email processed over IMAP
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: email-deliverability
+    title: Sending domain with SPF, DKIM and DMARC
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: workflow-error-handling
+    title: Error workflow, retries and a tested failure path
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:

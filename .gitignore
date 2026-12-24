@@ -1,0 +1,24 @@
+# Local notes: never public
+*.local.md
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets/
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+
+# Node
+node_modules/
+coverage/
+
+# n8n local data (holds encrypted credentials)
+.n8n/
+n8n-data/

@@ -25,7 +25,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run lint:workflows
-      - run: shellcheck scripts/import-workflows.sh postgres/init-n8n-role.sh
+      - run: >-
+          shellcheck scripts/import-workflows.sh scripts/import-credentials.sh
+          scripts/n8n/import-credentials-inner.sh postgres/init-n8n-role.sh
       - name: Check the Compose file
         run: docker compose config -q
         # Dummy values: the file only has to parse, nothing is started.

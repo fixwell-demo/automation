@@ -51,12 +51,16 @@ services:
       N8N_INSTANCE_OWNER_PASSWORD_HASH: ${N8N_INSTANCE_OWNER_PASSWORD_HASH:?set N8N_INSTANCE_OWNER_PASSWORD_HASH in .env, see npm run owner:hash}
 
       # Secrets of the called services, turned into n8n credentials by scripts/import-credentials.sh.
-      # Workflows cannot read them: n8n blocks $$env access.
+      # Workflows cannot read them: n8n blocks $env access.
       INBOUND_HMAC_SECRET: ${INBOUND_HMAC_SECRET:?set INBOUND_HMAC_SECRET in .env}
       OPS_APP_HMAC_SECRET: ${OPS_APP_HMAC_SECRET:?set OPS_APP_HMAC_SECRET in .env}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
       HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:?set HUBSPOT_ACCESS_TOKEN in .env}
       SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:?set SLACK_BOT_TOKEN in .env}
+
+      # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
+      # default, set here so that it cannot change unnoticed.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'
 
       # Workflows may not call private addresses, except the one host all outbound calls go to.
       N8N_SSRF_PROTECTION_ENABLED: 'true'
@@ -88,6 +92,9 @@ services:
       EXECUTIONS_TIMEOUT: '120'
       # Caps what a workflow's own settings can raise the timeout to.
       EXECUTIONS_TIMEOUT_MAX: '300'
+      # Default for workflows that do not say: successful runs would fill the history below and push
+      # the failed ones out.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
       EXECUTIONS_DATA_MAX_AGE: '168'
       EXECUTIONS_DATA_PRUNE_MAX_COUNT: '2000'
       N8N_CONCURRENCY_PRODUCTION_LIMIT: '5'

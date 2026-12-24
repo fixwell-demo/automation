@@ -52,11 +52,15 @@ function buildCredentials(env) {
   });
 }
 
+// Each value both as it is and as it reads inside JSON, the longest first: a value that is part of
+// another one would otherwise leave the rest of that one behind.
 function mask(text, env) {
-  return CREDENTIALS.reduce((masked, { variable }) => {
-    const value = env[variable];
-    return value ? masked.replaceAll(value, '[masked]') : masked;
-  }, text);
+  const forms = CREDENTIALS.map(({ variable }) => env[variable])
+    .filter(Boolean)
+    .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]);
+  return forms
+    .sort((a, b) => b.length - a.length)
+    .reduce((masked, form) => masked.replaceAll(form, '[masked]'), text);
 }
 
 function main(mode) {

@@ -76,6 +76,9 @@ services:
       # Turns off API keys and the documentation page. The /api/v1 routes stay registered.
       N8N_PUBLIC_API_DISABLED: 'true'
       N8N_PUBLIC_API_SWAGGERUI_DISABLED: 'true'
+      # The bare path /webhook/ matches no webhook and would otherwise fall through to the
+      # editor page. Same setting as the deployment, where /webhook/ is the only public route.
+      N8N_ADDITIONAL_NON_UI_ROUTES: webhook
       N8N_DIAGNOSTICS_ENABLED: 'false'
       N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
       N8N_TEMPLATES_ENABLED: 'false'

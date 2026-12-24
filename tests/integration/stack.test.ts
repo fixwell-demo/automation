@@ -89,6 +89,12 @@ describe('n8n', { timeout: 90_000 }, () => {
   });
 
   // Needs the import, the publish and the Code node running on the external runner.
+  it('does not serve the editor page on the bare webhook path', async () => {
+    const response = await fetch(`${n8nUrl}/webhook/`, { redirect: 'manual' });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('content-type') ?? '').not.toContain('text/html');
+  });
+
   it('answers the health webhook', async () => {
     const response = await fetch(`${n8nUrl}/webhook/health`);
 

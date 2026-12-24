@@ -120,6 +120,19 @@ wait_for_webhook() {
   step '/webhook/health answers'
 }
 
+# /webhook/ is routed publicly but matches no webhook: it must not answer with the editor page.
+assert_no_page_on_bare_webhook_path() {
+  headers=$(docker run --rm --name "$probe" --network "$network" --entrypoint wget "$probe_image" \
+    -S -O /dev/null -T 5 http://automation:5678/webhook/ 2>&1) || true
+  # Without an HTTP answer there is nothing to judge.
+  printf '%s\n' "$headers" | grep -q 'HTTP/1\.1 ' || fail "/webhook/ gave no HTTP answer: $headers"
+  if printf '%s\n' "$headers" | grep -q 'HTTP/1\.1 200' &&
+    printf '%s\n' "$headers" | grep -qi 'content-type: *text/html'; then
+    fail '/webhook/ serves an HTML page'
+  fi
+  step '/webhook/ serves no page'
+}
+
 probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | head -n 1)
 [ -n "$probe_image" ] || fail 'no postgres image in deploy/compose.yml'
 
@@ -128,6 +141,7 @@ up
 wait_for_webhook
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
+assert_no_page_on_bare_webhook_path
 
 superuser=$(compose exec -T postgres psql -h 127.0.0.1 -U n8n -d n8n -Atc \
   'select rolsuper from pg_roles where rolname = current_user')

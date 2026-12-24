@@ -34,6 +34,10 @@ services:
       N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
 
+      # The bare path /webhook/ matches no webhook and would fall through to the editor page,
+      # which the router below would then publish. This exempts /webhook... from that fallback.
+      N8N_ADDITIONAL_NON_UI_ROUTES: webhook
+
       # Turns off API keys and the documentation page. The /api/v1 routes stay registered,
       # which is why only /webhook/ is routed below.
       N8N_PUBLIC_API_DISABLED: 'true'
@@ -64,6 +68,9 @@ services:
     volumes:
       - n8n-data:/home/node/.n8n
     mem_limit: 768m
+    # n8n gives running executions 30 s to finish (N8N_GRACEFUL_SHUTDOWN_TIMEOUT); Docker's
+    # default would kill it after 10.
+    stop_grace_period: 35s
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:5678/healthz/readiness || exit 1']
       interval: 5s
@@ -74,7 +81,8 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=edge
-      # Production webhooks only: the editor, /rest, /api, /webhook-test and /form are not routed.
+      # Only paths under /webhook/ are routed: not the editor, /rest, /api, /webhook-test or /form.
+      # N8N_ADDITIONAL_NON_UI_ROUTES above keeps the bare /webhook/ from serving the editor page.
       - traefik.http.routers.automation.rule=Host(`flows.fixwelldemo.com`) && PathPrefix(`/webhook/`)
       - traefik.http.routers.automation.entrypoints=websecure
       - traefik.http.routers.automation.tls=true
@@ -96,6 +104,10 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql
+      - /tmp
     healthcheck:
       # A real query as n8n, so healthy also means that db-init has done its work.
       test:
@@ -123,6 +135,9 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       N8N_DB_PASSWORD: ${DB_POSTGRESDB_PASSWORD}
     mem_limit: 128m
+    read_only: true
+    tmpfs:
+      - /tmp
     entrypoint: ['sh', '-euc']
     command:
       - |
@@ -163,6 +178,9 @@ services:
       N8N_RUNNERS_TASK_BROKER_URI: http://automation:5679
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
     mem_limit: 384m
+    read_only: true
+    tmpfs:
+      - /tmp
 
 networks:
   edge:

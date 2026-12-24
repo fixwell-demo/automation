@@ -129,7 +129,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      # The server's policy check needs Compose 5 or later, which the runner image does not have.
+      # The same Compose major version as the server, so that `up --wait` behaves as it does there.
       - name: Install Docker Compose 5
         run: |
           mkdir -p ~/.docker/cli-plugins
@@ -202,3 +202,10 @@ jobs:
             echo "$path: $status"
             [ "$status" = 404 ]
           done
+          # Routed to n8n, which must not answer the bare path with the editor page.
+          page=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{content_type}' \
+            https://flows.fixwelldemo.com/webhook/)
+          echo "/webhook/: $page"
+          case $page in
+            '200 text/html'*) exit 1 ;;
+          esac

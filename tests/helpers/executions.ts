@@ -88,6 +88,12 @@ export function activeExecutions(workflowId: string): Promise<Execution[]> {
   return executions(workflowId, ACTIVE);
 }
 
+/** The ids of the failed executions of a workflow that are newer than `id`. */
+export async function failedSince(workflowId: string, id: number): Promise<string[]> {
+  const failed = await executions(workflowId, ['error']);
+  return failed.filter((execution) => Number(execution.id) > id).map((execution) => execution.id);
+}
+
 /** Resolves once no execution of the workflow is queued or running. */
 export async function waitForIdle(workflowId: string): Promise<void> {
   const deadline = Date.now() + IDLE_TIMEOUT_MS;

@@ -26,6 +26,7 @@ import {
   runScript,
   SCRIPT_TIMEOUT_MS,
   succeeded,
+  waitForHealthWebhook,
   WEBHOOK_TIMEOUT_MS,
 } from './env.ts';
 
@@ -208,7 +209,10 @@ describe('a failed execution', () => {
         workflow_name: 'Inquiry intake',
         last_node: 'Sign outbound',
       });
-      expect(rows[0]?.message).toContain('fixwellCredHmacOp1');
+      // Not the intake's own form, so what the message quotes is withheld.
+      expect(rows[0]?.message).toBe(
+        'Credential with ID [redacted] does not exist for type [redacted].',
+      );
       expect((await failureAlerts()).map(({ body }) => body)).toEqual([
         alertFor(rows[0] as WorkflowFailure),
       ]);
@@ -228,7 +232,8 @@ describe('the error workflow when something it needs fails', () => {
     await send();
     await handled(before, 1);
 
-    expect(await rowsSince(before)).toHaveLength(1);
+    // The intake's own alert was not the one refused, or the intake would have named Slack too.
+    expect((await rowsSince(before)).map(({ message }) => message)).toEqual([OPS_APP_FAILURE]);
     expect(await failureAlerts()).toHaveLength(1);
     await expectNoHandlerFailure(before);
   });
@@ -341,5 +346,49 @@ describe('an error message with contact details', () => {
       ]);
     },
     2 * WEBHOOK_TIMEOUT_MS + 4 * CLI_TIMEOUT_MS,
+  );
+});
+
+// Last in the file: it takes the task runner away.
+describe('without the task runner', () => {
+  const runners = async (action: 'stop' | 'start'): Promise<void> => {
+    succeeded(await compose(inject('stack').env, [action, 'runners'], CLI_TIMEOUT_MS));
+  };
+
+  /** The health webhook answers from a Code node. */
+  const codeRuns = (): Promise<void> => waitForHealthWebhook(inject('stack').n8nUrl);
+
+  it(
+    'still records and announces the failure, without its message',
+    async () => {
+      const before = await snapshot();
+      try {
+        await runners('stop');
+
+        const answer = await postInquiry({ ...inquiry, id: randomUUID() }, { keepId: true });
+        // The first Code node runs before any answer of the workflow, so n8n answers itself.
+        expect(answer.status).toBe(500);
+        expect(answer.json).toEqual({ message: 'Error in workflow' });
+
+        await handled(before, 1);
+      } finally {
+        await runners('start');
+        await codeRuns();
+      }
+
+      const rows = await rowsSince(before);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        workflow_name: 'Inquiry intake',
+        execution_id: String(await lastExecutionId(INTAKE_WORKFLOW_ID)),
+        last_node: 'Read request',
+        message: 'error details unavailable',
+      });
+      expect((await failureAlerts()).map(({ body }) => body)).toEqual([
+        alertFor(rows[0] as WorkflowFailure),
+      ]);
+      await expectNoHandlerFailure(before);
+    },
+    2 * CLI_TIMEOUT_MS + 2 * WEBHOOK_TIMEOUT_MS,
   );
 });

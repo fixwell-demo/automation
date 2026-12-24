@@ -55,6 +55,8 @@ services:
       # Seconds (default 60) before a Code node is cancelled, so that a stuck one cannot hold an
       # execution slot for long. Set on the runners too.
       N8N_RUNNERS_TASK_TIMEOUT: '20'
+      # Seconds (default 60) a Code node waits for a runner before it fails.
+      N8N_RUNNERS_TASK_REQUEST_TIMEOUT: '20'
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
 
       # The bare path /webhook/ matches no webhook and would fall through to the editor page,

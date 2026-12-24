@@ -1,9 +1,15 @@
 // The front of the intake workflow: signature, contract, duplicates and the answers to them.
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, inject, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 
-import { lockTable, processedCount, processedEvent, renameTable } from '../helpers/app-db.ts';
+import {
+  lockTable,
+  processedCount,
+  processedEvent,
+  renameTable,
+  workflowFailures,
+} from '../helpers/app-db.ts';
 import {
   deleteCredential,
   INTAKE_WORKFLOW_ID,
@@ -11,6 +17,7 @@ import {
   waitForIdle,
 } from '../helpers/executions.ts';
 import {
+  failureAlerts,
   inboundSecret,
   mockRequests,
   postInquiry,
@@ -75,6 +82,24 @@ function strings(value: unknown): string[] {
 }
 
 beforeEach(resetMock);
+
+// Nothing here ends as a failed execution, neither a refused request nor an accepted event, whose
+// pipeline runs against services that answer. "Nothing was sent" above leaves the alerts of the
+// error workflow out, so they are checked here, and the table it writes once for the whole file.
+let failuresBefore: number;
+
+beforeAll(async () => {
+  await resetMock();
+  failuresBefore = (await workflowFailures()).length;
+});
+
+afterEach(async () => {
+  expect(await failureAlerts()).toEqual([]);
+});
+
+afterAll(async () => {
+  expect(await workflowFailures()).toHaveLength(failuresBefore);
+});
 
 describe('an event that follows the contract', () => {
   it.each(validCases())('is accepted: $name', async ({ event }) => {

@@ -10,18 +10,53 @@ interface Failure {
   execution_id: string;
   last_node: string;
   message: string;
-  slack_message: { channel: string; text: string; blocks: unknown[] };
 }
 
 const file = resolve(import.meta.dirname, '../../workflows/error-handler.json');
 const { nodes } = JSON.parse(readFileSync(join(file), 'utf8')) as {
-  nodes: { name: string; parameters: { jsCode?: string } }[];
+  nodes: {
+    name: string;
+    parameters: {
+      jsCode?: string;
+      jsonBody?: string;
+      assignments?: { assignments: { name: string; value: string }[] };
+    };
+  }[];
 };
-const code = nodes.find((node) => node.name === 'Describe failure')?.parameters.jsCode ?? '';
+const parameters = (name: string) => nodes.find((node) => node.name === name)?.parameters;
+const code = parameters('Describe failure')?.jsCode ?? '';
 // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned code, run as n8n does
 const run = new Function('$input', code) as (input: object) => [{ json: Failure }];
 
 const describeFailure = (item: object): Failure => run({ first: () => ({ json: item }) })[0].json;
+
+/** An expression of the file, evaluated with the names n8n gives it. */
+function evaluate(expression: string, names: Record<string, unknown>): unknown {
+  const body = /^=\{\{([\s\S]*)\}\}$/.exec(expression)?.[1] ?? '';
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned expression
+  const value = new Function(...Object.keys(names), `return (${body})`) as (
+    ...values: unknown[]
+  ) => unknown;
+  return value(...Object.values(names));
+}
+
+/**
+ * What "Failure details" passes on. `json` is the item it receives, `item` that of the Error
+ * Trigger.
+ */
+function detailsOf(json: object, item: object): Record<string, unknown> {
+  const $ = (): object => ({ first: () => ({ json: item }) });
+  const assignments = parameters('Failure details')?.assignments?.assignments ?? [];
+  return Object.fromEntries(
+    assignments.map(({ name, value }) => [name, evaluate(value, { $json: json, $ })]),
+  );
+}
+
+const alertOf = (failure: object): { text: string; blocks: unknown[] } =>
+  JSON.parse(evaluate(parameters('Alert Slack')?.jsonBody ?? '', { $json: failure }) as string) as {
+    text: string;
+    blocks: unknown[];
+  };
 
 const workflow = { id: 'fixwellIntake0001', name: 'Inquiry intake' };
 
@@ -75,7 +110,7 @@ describe('what the error workflow takes from a failure', () => {
       last_node: 'unknown',
       message: 'Mailbox not reachable',
     });
-    expect(JSON.stringify(result.slack_message)).toContain('"Execution: none"');
+    expect(JSON.stringify(alertOf(result))).toContain('"Execution: none"');
   });
 
   it('redacts addresses and numbers, and removes control characters', () => {
@@ -102,8 +137,70 @@ describe('what the error workflow takes from a failure', () => {
   });
 
   it('cannot mention anyone through the fallback text', () => {
-    const { text } = describeFailure(failed({ message: '<!channel> & more' })).slack_message;
+    const { text } = alertOf(describeFailure(failed({ message: '<!channel> & more' })));
 
     expect(text).toContain('&lt;!channel&gt; &amp; more');
+  });
+});
+
+describe('a message that may quote what a customer typed', () => {
+  it.each<[string, string, string]>([
+    [
+      'double quotes',
+      'invalid input syntax for type integer: "Dana Reyes"',
+      'invalid input syntax for type integer: [redacted]',
+    ],
+    [
+      'a parse error',
+      'Unexpected token \'M\', "My kitchen"... is not valid JSON',
+      'Unexpected token [redacted], [redacted]... is not valid JSON',
+    ],
+    ['an escaped quote', 'value "the \\"big\\" tap" refused', 'value [redacted] refused'],
+    ['single quotes', "no column 'Dana Reyes' here", 'no column [redacted] here'],
+    ['an apostrophe inside them', "name 'O'Neil' refused", 'name [redacted] refused'],
+    ['backticks', 'near `my tap\nleaks`: syntax', 'near [redacted]: syntax'],
+  ])('loses what it holds between %s', (_name, message, expected) => {
+    expect(messageOf(message)).toBe(expected);
+  });
+
+  it('keeps apostrophes inside words', () => {
+    const message = "O'Neil's tap isn't fixed, and the plumbers' van didn't come";
+
+    expect(messageOf(message)).toBe(message);
+  });
+
+  it('keeps the message of the intake as it is', () => {
+    const message = 'intake completed with failures: hubspot_contact, slack, ops_app';
+
+    expect(messageOf(message)).toBe(message);
+  });
+
+  it('has an address inside a URL redacted', () => {
+    expect(messageOf('GET /contacts?email=dana.reyes%40example.com failed')).toBe(
+      'GET [redacted] failed',
+    );
+  });
+});
+
+describe('what is recorded and announced', () => {
+  const error = { message: 'Task request timed out', stack: 'stack-value' };
+  const items: [string, object][] = [
+    ['a failed execution', failed(error)],
+    ['a failed trigger', { workflow, trigger: { error, mode: 'trigger' } }],
+  ];
+
+  it.each(items)('is what "Describe failure" made of %s', (_name, item) => {
+    expect(detailsOf(describeFailure(item), item)).toEqual(describeFailure(item));
+  });
+
+  // Without the task runner n8n passes the item of the trigger on; a failure of the code itself
+  // leaves an item with an error.
+  it.each(items)('has no error message when %s was not described', (_name, item) => {
+    for (const received of [item, { error: 'x', message: 'upstream-value' }]) {
+      expect(detailsOf(received, item)).toEqual({
+        ...describeFailure(item),
+        message: 'error details unavailable',
+      });
+    }
   });
 });

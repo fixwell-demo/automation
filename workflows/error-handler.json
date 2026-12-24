@@ -16,8 +16,9 @@
     {
       "id": "e5d2b8a1-7c34-4f90-a6e2-000000000002",
       "name": "Describe failure",
+      "onError": "continueErrorOutput",
       "parameters": {
-        "jsCode": "// Only the fields named here go further: never the stack, the rest of the error, node\n// parameters or item data. A trigger that fails has no execution, only \"trigger\".\nconst { workflow, execution, trigger } = $input.first().json;\nconst error = (execution ?? trigger)?.error;\n\n// The same block as in the intake workflow. No name is passed here: none is known.\n// redaction: begin (identical in \"Build Claude request\" and \"Read classification\")\n// Addresses, phone-like sequences and, when given, the words of the customer's name.\n// Returns null for a text too long to look at.\nconst MAX_REDACTABLE = 10_000;\nconst HIDDEN_CHARACTERS = /(?![\\t\\n\\r])[\\p{Cc}\\p{Cf}]/gu;\n// Bounded, so that the scan stays linear.\nconst EMAIL_ADDRESS = /[^\\s@<>(),;:\"]{1,64}@[^\\s@<>(),;:\"]{1,255}/gu;\n// Separators: white space, dots, slashes, underscores, any dash, the minus sign and brackets, also\n// full-width ones. None of them is a digit, so the scan stays linear.\nconst PHONE_LIKE = /\\+?\\p{Nd}(?:[\\s().\\/_\\p{Pd}\\u2212\\uff08\\uff09]{0,3}\\p{Nd}){5,}/gu;\n\nconst nameWords = (name) => {\n  const whole = name.split(/\\s+/).map((word) => word.replace(/^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$/gu, ''));\n  const parts = name.split(/[^\\p{L}\\p{M}\\p{N}]+/u);\n  return [...new Set([...whole, ...parts])]\n    .filter((word) => [...word].length >= 3)\n    .sort((a, b) => b.length - a.length);\n};\n\nconst redact = (text, name = '') => {\n  if (text.length > MAX_REDACTABLE) return null;\n  // Invisible characters go first: they would split an address or a number.\n  const found = text\n    .normalize('NFC')\n    .replace(HIDDEN_CHARACTERS, '')\n    .replace(EMAIL_ADDRESS, '[redacted]')\n    .replace(PHONE_LIKE, '[redacted]');\n  const words = nameWords(name.normalize('NFC').replace(HIDDEN_CHARACTERS, ''));\n  if (words.length === 0) return found;\n  const escaped = words.map((word) => word.replace(/[\\\\^$.*+?()[\\]{}|]/g, '\\\\$&')).join('|');\n  const whole = new RegExp('(?<![\\\\p{L}\\\\p{M}\\\\p{N}])(?:' + escaped + ')(?![\\\\p{L}\\\\p{M}\\\\p{N}])', 'giu');\n  return found.replace(whole, '[redacted]');\n};\n// redaction: end\n\nconst MAX_MESSAGE = 300;\nconst describe = (value) => {\n  const text = typeof value === 'string' ? value : '';\n  const oneLine = (redact(text) ?? '[redacted]').replace(/[\\t\\n\\r]+/g, ' ').trim();\n  return [...oneLine].slice(0, MAX_MESSAGE).join('') || 'no message';\n};\n\nconst failure = {\n  workflow_name: String(workflow?.name ?? 'unknown'),\n  workflow_id: String(workflow?.id ?? ''),\n  execution_id: String(execution?.id ?? ''),\n  last_node: String(execution?.lastNodeExecuted ?? 'unknown'),\n  message: describe(error?.message),\n};\n\n// Every block is plain_text, so nothing in it is read as a link or a mention. The fallback text is\n// read as markup, hence the escaping.\nconst plain = (text) => ({ type: 'plain_text', text });\nconst escaped = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');\nconst execution_id = failure.execution_id || 'none';\nconst slack_message = {\n  channel: '#automation-alerts',\n  text: escaped(\n    `Workflow failed: ${failure.workflow_name}, at ${failure.last_node} (execution ${execution_id}): ${failure.message}`,\n  ),\n  blocks: [\n    { type: 'header', text: plain('Workflow failed') },\n    {\n      type: 'section',\n      fields: [\n        plain(`Workflow: ${failure.workflow_name}`),\n        plain(`Last node: ${failure.last_node}`),\n        plain(`Execution: ${execution_id}`),\n      ],\n    },\n    { type: 'section', text: plain(failure.message) },\n  ],\n};\n\nreturn [{ json: { ...failure, slack_message } }];\n"
+        "jsCode": "// Only the fields named here go further: never the stack, the rest of the error, node\n// parameters or item data. A trigger that fails has no execution, only \"trigger\".\nconst { workflow, execution, trigger } = $input.first().json;\nconst error = (execution ?? trigger)?.error;\n\n// The same block as in the intake workflow. No name is passed here: none is known.\n// redaction: begin (identical in \"Build Claude request\" and \"Read classification\")\n// Addresses, phone-like sequences and, when given, the words of the customer's name.\n// Returns null for a text too long to look at.\nconst MAX_REDACTABLE = 10_000;\nconst HIDDEN_CHARACTERS = /(?![\\t\\n\\r])[\\p{Cc}\\p{Cf}]/gu;\n// Bounded, so that the scan stays linear.\nconst EMAIL_ADDRESS = /[^\\s@<>(),;:\"]{1,64}@[^\\s@<>(),;:\"]{1,255}/gu;\n// Separators: white space, dots, slashes, underscores, any dash, the minus sign and brackets, also\n// full-width ones. None of them is a digit, so the scan stays linear.\nconst PHONE_LIKE = /\\+?\\p{Nd}(?:[\\s().\\/_\\p{Pd}\\u2212\\uff08\\uff09]{0,3}\\p{Nd}){5,}/gu;\n\nconst nameWords = (name) => {\n  const whole = name.split(/\\s+/).map((word) => word.replace(/^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$/gu, ''));\n  const parts = name.split(/[^\\p{L}\\p{M}\\p{N}]+/u);\n  return [...new Set([...whole, ...parts])]\n    .filter((word) => [...word].length >= 3)\n    .sort((a, b) => b.length - a.length);\n};\n\nconst redact = (text, name = '') => {\n  if (text.length > MAX_REDACTABLE) return null;\n  // Invisible characters go first: they would split an address or a number.\n  const found = text\n    .normalize('NFC')\n    .replace(HIDDEN_CHARACTERS, '')\n    .replace(EMAIL_ADDRESS, '[redacted]')\n    .replace(PHONE_LIKE, '[redacted]');\n  const words = nameWords(name.normalize('NFC').replace(HIDDEN_CHARACTERS, ''));\n  if (words.length === 0) return found;\n  const escaped = words.map((word) => word.replace(/[\\\\^$.*+?()[\\]{}|]/g, '\\\\$&')).join('|');\n  const whole = new RegExp('(?<![\\\\p{L}\\\\p{M}\\\\p{N}])(?:' + escaped + ')(?![\\\\p{L}\\\\p{M}\\\\p{N}])', 'giu');\n  return found.replace(whole, '[redacted]');\n};\n// redaction: end\n\nconst MAX_MESSAGE = 300;\n// The intake's own message, made of step names only.\nconst FIXED_FORM = /^intake completed with failures: [a-z_]+(, [a-z_]+)*$/;\n// Database and parse errors quote the value they could not use, which can be anything a customer\n// typed. A single quote between letters or digits is an apostrophe and opens or closes nothing.\nconst QUOTED =\n  /\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`|(?<![\\p{L}\\p{M}\\p{N}])'(?:[^']|(?<=[\\p{L}\\p{M}\\p{N}])'(?=[\\p{L}\\p{M}\\p{N}]))*'(?![\\p{L}\\p{M}\\p{N}])/gu;\n\nconst describe = (value) => {\n  // An address inside a URL has its \"@\" encoded.\n  const text = (typeof value === 'string' ? value : '').replaceAll('%40', '@');\n  const redacted = redact(text) ?? '[redacted]';\n  const unquoted = FIXED_FORM.test(redacted) ? redacted : redacted.replace(QUOTED, '[redacted]');\n  const oneLine = unquoted.replace(/[\\t\\n\\r]+/g, ' ').trim();\n  return [...oneLine].slice(0, MAX_MESSAGE).join('') || 'no message';\n};\n\nconst failure = {\n  workflow_name: String(workflow?.name ?? 'unknown'),\n  workflow_id: String(workflow?.id ?? ''),\n  execution_id: String(execution?.id ?? ''),\n  last_node: String(execution?.lastNodeExecuted ?? 'unknown'),\n  message: describe(error?.message),\n};\n\nreturn [{ json: failure }];\n"
       },
       "position": [
         220,
@@ -25,6 +26,54 @@
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
+    },
+    {
+      "id": "e5d2b8a1-7c34-4f90-a6e2-000000000005",
+      "name": "Failure details",
+      "notes": "Fallback for when \"Describe failure\" cannot run, above all when the task runner is down: the item then has not been described (n8n passes the input on), and what is recorded and announced comes from the Error Trigger, without the error message. This node needs no runner.",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e5d2b8a1-7c34-4f90-a6e2-000000000101",
+              "name": "workflow_name",
+              "type": "string",
+              "value": "={{ $json.workflow_name === undefined ? String($('Error Trigger').first().json.workflow?.name ?? 'unknown') : $json.workflow_name }}"
+            },
+            {
+              "id": "e5d2b8a1-7c34-4f90-a6e2-000000000102",
+              "name": "workflow_id",
+              "type": "string",
+              "value": "={{ $json.workflow_name === undefined ? String($('Error Trigger').first().json.workflow?.id ?? '') : $json.workflow_id }}"
+            },
+            {
+              "id": "e5d2b8a1-7c34-4f90-a6e2-000000000103",
+              "name": "execution_id",
+              "type": "string",
+              "value": "={{ $json.workflow_name === undefined ? String($('Error Trigger').first().json.execution?.id ?? '') : $json.execution_id }}"
+            },
+            {
+              "id": "e5d2b8a1-7c34-4f90-a6e2-000000000104",
+              "name": "last_node",
+              "type": "string",
+              "value": "={{ $json.workflow_name === undefined ? String($('Error Trigger').first().json.execution?.lastNodeExecuted ?? 'unknown') : $json.last_node }}"
+            },
+            {
+              "id": "e5d2b8a1-7c34-4f90-a6e2-000000000105",
+              "name": "message",
+              "type": "string",
+              "value": "={{ $json.workflow_name === undefined ? 'error details unavailable' : $json.message }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
     },
     {
       "credentials": {
@@ -47,7 +96,7 @@
         "resource": "database"
       },
       "position": [
-        440,
+        660,
         0
       ],
       "type": "n8n-nodes-base.postgres",
@@ -67,7 +116,7 @@
       "parameters": {
         "authentication": "predefinedCredentialType",
         "contentType": "json",
-        "jsonBody": "={{ JSON.stringify($('Describe failure').first().json.slack_message) }}",
+        "jsonBody": "={{ JSON.stringify({\n  channel: '#automation-alerts',\n  text: ('Workflow failed: ' + $json.workflow_name + ', at ' + $json.last_node + ' (execution ' + ($json.execution_id || 'none') + '): ' + $json.message).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),\n  blocks: [\n    { type: 'header', text: { type: 'plain_text', text: 'Workflow failed' } },\n    { type: 'section', fields: [{ type: 'plain_text', text: 'Workflow: ' + $json.workflow_name }, { type: 'plain_text', text: 'Last node: ' + $json.last_node }, { type: 'plain_text', text: 'Execution: ' + ($json.execution_id || 'none') }] },\n    { type: 'section', text: { type: 'plain_text', text: $json.message } },\n  ],\n}) }}",
         "method": "POST",
         "nodeCredentialType": "slackApi",
         "options": {
@@ -84,7 +133,7 @@
       },
       "position": [
         660,
-        0
+        200
       ],
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5
@@ -96,7 +145,14 @@
         [
           {
             "index": 0,
-            "node": "Record failure",
+            "node": "Failure details",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Failure details",
             "type": "main"
           }
         ]
@@ -113,9 +169,14 @@
         ]
       ]
     },
-    "Record failure": {
+    "Failure details": {
       "main": [
         [
+          {
+            "index": 0,
+            "node": "Record failure",
+            "type": "main"
+          },
           {
             "index": 0,
             "node": "Alert Slack",
@@ -127,7 +188,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "executionTimeout": 60,
+    "executionTimeout": 120,
     "saveDataErrorExecution": "all",
     "saveDataSuccessExecution": "none"
   }

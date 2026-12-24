@@ -219,9 +219,11 @@ The reset does not clear:
 ## Operating notes
 
 - n8n buffers up to 20 MiB of ordinary `multipart/form-data` fields per request before the
-  signature check. The server's policy allows no body-size middleware on the project's router, so
-  a cap on the request size for this route has to come from the proxy's global configuration or
-  from the CDN in front of it.
+  workflow starts, and none of its limits covers part names or file names. The first step of the
+  intake refuses every multipart request, so none of this reaches the task runner, but n8n has
+  still parsed the request by then. The server's policy allows no body-size middleware on the
+  project's router, so a cap on the request size for this route has to come from the proxy's
+  global configuration or from the CDN in front of it.
 - If the deployment is rolled back to a version without the intake, the intake workflow stays
   published in the database while the `egress` service is gone. Unpublish it by hand in the
   editor: otherwise inquiries are accepted and then fail.

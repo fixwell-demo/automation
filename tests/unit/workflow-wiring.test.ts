@@ -1,0 +1,100 @@
+// How the nodes of the versioned workflows are joined, and settings other parts depend on.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+interface Node {
+  name: string;
+  type: string;
+  parameters: { conditions?: { combinator: string; conditions: Condition[] } };
+}
+
+interface Condition {
+  leftValue: string;
+  operator: { type: string; operation: string };
+}
+
+interface Workflow {
+  nodes: Node[];
+  connections: Record<string, { main: { node: string }[][] } | undefined>;
+}
+
+const workflow = (file: string): Workflow =>
+  JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../workflows', `${file}.json`), 'utf8'),
+  ) as Workflow;
+
+/** The nodes each output of a node leads to. */
+const outputs = ({ connections }: Workflow, name: string): string[][] =>
+  (connections[name]?.main ?? []).map((targets) => targets.map((target) => target.node));
+
+const nodeNamed = ({ nodes }: Workflow, name: string): Node | undefined =>
+  nodes.find((node) => node.name === name);
+
+describe('the front of the inquiry intake', () => {
+  const GATE = 'Plain request?';
+  const intake = workflow('inquiry-intake');
+
+  it('lets nothing past the webhook but through the check for a plain request', () => {
+    expect(outputs(intake, 'Webhook')).toEqual([[GATE]]);
+    expect(outputs(intake, GATE)).toEqual([['Keep headers and raw body'], ['Respond 401']]);
+    // A main-process node, or the item would reach the task runner to be checked.
+    expect(nodeNamed(intake, GATE)?.type).toBe('n8n-nodes-base.if');
+  });
+
+  it('has no Code node that the webhook reaches another way', () => {
+    const reached = new Set<string>();
+    const queue = ['Webhook'];
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      if (name === GATE || reached.has(name)) continue;
+      reached.add(name);
+      queue.push(...outputs(intake, name).flat());
+    }
+
+    const code = [...reached].filter(
+      (name) => nodeNamed(intake, name)?.type === 'n8n-nodes-base.code',
+    );
+    expect(code).toEqual([]);
+  });
+
+  /** Whether the conditions of the node, as they are in the file, let the item continue. */
+  function continues(headers: Record<string, string> | undefined, binary?: object): boolean {
+    const { combinator, conditions } = nodeNamed(intake, GATE)?.parameters.conditions ?? {
+      combinator: '',
+      conditions: [],
+    };
+    expect(combinator).toBe('and');
+    expect(conditions).toHaveLength(2);
+    return conditions.every(({ leftValue, operator }) => {
+      const body = /^=\{\{([\s\S]*)\}\}$/.exec(leftValue)?.[1] ?? '';
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned expression
+      const run = new Function('$json', '$binary', `return (${body})`) as (
+        ...values: unknown[]
+      ) => unknown;
+      expect(operator.type).toBe('boolean');
+      return run({ headers }, binary) === (operator.operation === 'true');
+    });
+  }
+
+  const raw = { data: { mimeType: 'application/json' } };
+
+  it.each<[string, Record<string, string> | undefined, object | undefined]>([
+    ['a JSON request', { 'content-type': 'application/json' }, raw],
+    ['a request without a content type', {}, raw],
+    ['an item without headers', undefined, raw],
+    ['an item without binary data', { 'content-type': 'application/json' }, undefined],
+  ])('continues with %s', (_name, headers, binary) => {
+    expect(continues(headers, binary)).toBe(true);
+  });
+
+  it.each<[string, string, object]>([
+    ['a form with a file called data', 'multipart/form-data; boundary=x', raw],
+    ['a form without files', 'multipart/form-data; boundary=x', {}],
+    ['capitals and spaces', '  Multipart/Form-Data; boundary=x', raw],
+    ['another multipart type', 'multipart/mixed; boundary=x', raw],
+    ['another binary property', 'application/json', { ...raw, other: {} }],
+    ['only another binary property', 'application/json', { other: {} }],
+  ])('refuses %s', (_name, contentType, binary) => {
+    expect(continues({ 'content-type': contentType }, binary)).toBe(false);
+  });
+});

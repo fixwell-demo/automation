@@ -31,7 +31,7 @@ the workflow cannot verify a signature over it. The timestamp must be within
 | ------ | ----------------------------------------------- | ----------------------------------------------- |
 | 202    | `{"status":"accepted","id":"..."}`              | accepted, processing continues after the answer |
 | 200    | `{"status":"duplicate","id":"..."}`             | this event id has been accepted before          |
-| 401    | `{"error":"invalid_signature"}`                 | any problem with the signature or the timestamp |
+| 401    | `{"error":"invalid_signature"}`                 | bad signature or timestamp, or a multipart body |
 | 422    | `{"error":"invalid_payload","details":["..."]}` | the body breaks the contract                    |
 | 503    | `{"error":"temporarily_unavailable"}`           | the duplicate check failed; send it again       |
 
@@ -50,31 +50,39 @@ that fails, whatever the signature.
 n8n refuses bodies over 1 MiB (`N8N_PAYLOAD_SIZE_MAX` in `compose.yml`) with an error status,
 except `multipart/form-data`, which it parses under its own limits before the workflow runs. Files
 in such a body are limited to 1 MiB in all (`N8N_FORMDATA_FILE_SIZE_MAX`). n8n has no setting for its
-other fields: up to 20 MiB of them are read before the request is refused. In a deployment, a cap
-for every content type belongs to the reverse proxy, and there is none yet.
+other fields: up to 20 MiB of them are read before the request is refused. None of these limits
+covers the name of a part or the file name of a file. The first step of the workflow refuses every
+multipart request, so that neither name reaches the task runner. It does not stop n8n from parsing
+the request, which happens before the workflow starts. A cap on the size of a request therefore
+still has to sit in front of n8n: in a deployment it belongs to the reverse proxy, and there is
+none yet.
 
 ## The steps
 
-1. **Verify** the signature and the timestamp. A failure is answered with 401.
-2. **Validate** against the contract. The Code node has no schema library, so the validator is
+1. **Refuse** a request whose content type starts with `multipart/`, or that carries a file other
+   than the raw body, with the same 401 as an unsigned request. n8n turns each file of a form into
+   a binary property named after its part, and this step, in n8n's main process, keeps it from the
+   task runner.
+2. **Verify** the signature and the timestamp. A failure is answered with 401.
+3. **Validate** against the contract. The Code node has no schema library, so the validator is
    written by hand, with format checks that follow `ajv-formats`. A failure is answered
    with 422.
-3. **Check for a duplicate** by event id. A repeat is answered with 200 and goes no further.
-4. **Respond** 202. Everything below happens after the sender has its answer.
-5. **Mask** the name, email address and phone number, for the alert, the deal name and the run
+4. **Check for a duplicate** by event id. A repeat is answered with 200 and goes no further.
+5. **Respond** 202. Everything below happens after the sender has its answer.
+6. **Mask** the name, email address and phone number, for the alert, the deal name and the run
    record.
-6. **Classify** with Claude: `POST http://egress:8080/anthropic/v1/messages`.
-7. **Write to the CRM**: upsert the contact by email address
+7. **Classify** with Claude: `POST http://egress:8080/anthropic/v1/messages`.
+8. **Write to the CRM**: upsert the contact by email address
    (`POST http://egress:8080/hubspot/crm/v3/objects/contacts/batch/upsert`), then create a deal
    associated with it (`POST http://egress:8080/hubspot/crm/v3/objects/deals`).
-8. **Alert** the `#inquiries` channel: `POST http://egress:8080/slack/api/chat.postMessage`. The
+9. **Alert** the `#inquiries` channel: `POST http://egress:8080/slack/api/chat.postMessage`. The
    message has an Acknowledge button and, when a deal was created, an Open deal button. Nothing
    handles the Acknowledge click yet, and the portal id in the deal link is a placeholder.
-9. **Forward** a signed `inquiry.triaged` event
-   ([`contracts/inquiry.triaged.json`](../contracts/inquiry.triaged.json)):
-   `POST http://egress:8080/ops-app/api/webhooks/automation`.
-10. **Record** the run, with masked values only, in the `intake_runs` table.
-11. **Finish**: if the contact, deal, alert, forward or record step failed, the execution ends with
+10. **Forward** a signed `inquiry.triaged` event
+    ([`contracts/inquiry.triaged.json`](../contracts/inquiry.triaged.json)):
+    `POST http://egress:8080/ops-app/api/webhooks/automation`.
+11. **Record** the run, with masked values only, in the `intake_runs` table.
+12. **Finish**: if the contact, deal, alert, forward or record step failed, the execution ends with
     an error that names each failed step.
 
 The contact upsert is keyed on the email address, which the workflow cannot verify. An inquiry
@@ -299,8 +307,8 @@ curl -X DELETE http://localhost:8089/__control/state
   table of valid and invalid events is checked with Ajv. One test then changes the contract rule
   by rule and requires that some case notices each change.
 - **Gate tests** (`tests/integration/intake-gate.test.ts`): every case of the table is posted to
-  the running stack, followed by the 401 variants, duplicates, deeply nested bodies and the size
-  limit.
+  the running stack, followed by the 401 variants, multipart requests, duplicates, deeply nested
+  bodies and the size limit.
 - **Pipeline tests** (`tests/integration/intake-pipeline.test.ts`): what each recorded request
   must and must not contain, unusable model answers, instructions hidden in a message, each
   failure path, attempt counts, and the signature and contract of the forwarded event.

@@ -1,6 +1,7 @@
 // The front of the intake workflow: signature, contract, duplicates and the answers to them.
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 
 import {
@@ -23,6 +24,7 @@ import {
   postInquiry,
   resetMock,
   type Answer,
+  type PostOptions,
 } from '../helpers/intake.ts';
 import { invalidCases, validCases, type InvalidCase } from '../helpers/inquiry-cases.ts';
 import { sign } from '../helpers/signing.ts';
@@ -150,6 +152,83 @@ describe('an event that breaks the contract', () => {
     expect(answer.json).toMatchObject({ message: 'Failed to parse request body' });
     expect(await mockRequests()).toEqual([]);
   });
+});
+
+// n8n turns each file of a form into a binary property named after the part, with the file name in
+// its metadata, and limits neither name. None of that may reach the task runner.
+describe('a multipart request', () => {
+  const BOUNDARY = 'fixwell-test-boundary';
+  const LONG = 'n'.repeat(256 * 1024);
+  // How long a further execution, row or alert is given to show up where none is expected.
+  const SETTLE_MS = 3_000;
+  const TYPE = `multipart/form-data; boundary=${BOUNDARY}`;
+
+  const form = (field: string, fileName: string, content: string): string =>
+    [
+      `--${BOUNDARY}`,
+      `Content-Disposition: form-data; name="${field}"; filename="${fileName}"`,
+      'Content-Type: application/json',
+      '',
+      content,
+      `--${BOUNDARY}--`,
+      '',
+    ].join('\r\n');
+
+  /** Refused like any unsigned request, quickly, and with nothing stored, recorded or announced. */
+  async function expectRefused(body: string, options: PostOptions): Promise<void> {
+    const latest = (await latestExecution(INTAKE_WORKFLOW_ID))?.id;
+    const rows = await workflowFailures();
+    const started = Date.now();
+
+    const answer = await postInquiry(body, options);
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    await expectUnauthorized(answer);
+    await sleep(SETTLE_MS);
+    await waitForIdle(INTAKE_WORKFLOW_ID);
+    expect((await latestExecution(INTAKE_WORKFLOW_ID))?.id).toBe(latest);
+    expect(await workflowFailures()).toEqual(rows);
+    expect(await failureAlerts()).toEqual([]);
+  }
+
+  it.each([
+    ['a very long field name', TYPE, form(LONG, 'a.txt', 'x')],
+    ['a very long file name', TYPE, form('data', LONG, 'x')],
+    [
+      'its type written in capitals',
+      `Multipart/Form-Data; boundary=${BOUNDARY}`,
+      form('data', 'a.txt', 'x'),
+    ],
+  ])('is refused unsigned with %s', async (_name, contentType, body) => {
+    await expectRefused(body, {
+      headers: { 'Content-Type': contentType },
+      omitHeaders: ['X-Fixwell-Signature'],
+    });
+  });
+
+  it('is refused when its bytes are correctly signed', async () => {
+    const body = form('data', 'event.json', JSON.stringify(plumbing()));
+
+    await expectRefused(body, { headers: { 'Content-Type': TYPE } });
+  });
+
+  // The file called "data" stands where the raw body does, so this signature would verify.
+  it.each([
+    ['as usual', TYPE],
+    ['in capitals', `Multipart/Form-Data; boundary=${BOUNDARY}`],
+  ])(
+    'is refused when the file in it is correctly signed, its type written %s',
+    async (_name, contentType) => {
+      const event = JSON.stringify(plumbing());
+      const timestamp = now();
+
+      await expectRefused(form('data', 'event.json', event), {
+        timestamp,
+        signature: sign(inboundSecret(), timestamp, event),
+        headers: { 'Content-Type': contentType },
+      });
+    },
+  );
 });
 
 describe('the signature', () => {

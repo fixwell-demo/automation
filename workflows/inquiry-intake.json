@@ -22,6 +22,51 @@
       "webhookId": "c7e1a5b9-2d4f-4a86-b3e0-91f5d6c8a214"
     },
     {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000044",
+      "name": "Plain request?",
+      "notes": "Runs before anything reaches the task runner. A file in a multipart request becomes a binary property, and n8n limits neither its name nor its file name. Refused like an unsigned request.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000044-a",
+              "leftValue": "={{ String($json.headers?.['content-type'] ?? '').trim().toLowerCase().startsWith('multipart/') }}",
+              "operator": {
+                "operation": "false",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            },
+            {
+              "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000044-b",
+              "leftValue": "={{ Object.keys($binary ?? {}).every((key) => key === 'data') }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        100,
+        180
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000014",
       "name": "Keep headers and raw body",
       "parameters": {
@@ -1121,6 +1166,24 @@
         ]
       ]
     },
+    "Plain request?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Keep headers and raw body",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 401",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Read classification": {
       "main": [
         [
@@ -1286,7 +1349,7 @@
         [
           {
             "index": 0,
-            "node": "Keep headers and raw body",
+            "node": "Plain request?",
             "type": "main"
           }
         ]

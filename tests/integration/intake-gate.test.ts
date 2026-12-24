@@ -1,0 +1,244 @@
+// The front of the intake workflow: signature, contract, duplicates and the answers to them.
+import { createHmac, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { beforeEach, describe, expect, inject, it } from 'vitest';
+
+import {
+  inboundSecret,
+  mockRequests,
+  postInquiry,
+  resetMock,
+  type Answer,
+} from '../helpers/intake.ts';
+import { invalidCases, validCases, type InvalidCase } from '../helpers/inquiry-cases.ts';
+import { sign } from '../helpers/signing.ts';
+
+interface Event {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+const plumbing = (): Event => ({
+  ...(JSON.parse(
+    readFileSync(new URL('../fixtures/inquiries/valid-plumbing.json', import.meta.url), 'utf8'),
+  ) as Event),
+  id: randomUUID(),
+});
+
+const UNAUTHORIZED = '{"error":"invalid_signature"}';
+
+const accepted = (id: string): object => ({ status: 'accepted', id });
+const duplicate = (id: string): object => ({ status: 'duplicate', id });
+
+const now = (): number => Math.floor(Date.now() / 1000);
+
+function expectAccepted(answer: Answer, id: string): void {
+  expect(answer.json).toEqual(accepted(id));
+  expect(answer.status).toBe(202);
+}
+
+async function expectUnauthorized(answer: Answer): Promise<void> {
+  expect(answer.text).toBe(UNAUTHORIZED);
+  expect(answer.status).toBe(401);
+  expect(await mockRequests()).toEqual([]);
+}
+
+function details(answer: Answer): string[] {
+  expect(answer.status).toBe(422);
+  expect(answer.json).toEqual({ error: 'invalid_payload', details: expect.any(Array) as unknown });
+  const { details: list } = answer.json as { details: string[] };
+  expect(list.length).toBeGreaterThan(0);
+  for (const entry of list) expect(entry).toEqual(expect.any(String));
+  return list;
+}
+
+/** The entry the workflow has to report for a case of the oracle. */
+function expectedDetail({ path, rule }: InvalidCase): string {
+  const keys = path.split('/').slice(1);
+  // An unexpected key is submitted text: only its parent is named.
+  if (rule === 'additionalProperties') keys.pop();
+  return `${keys.join('.') || '$'}: ${rule}`;
+}
+
+function strings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(strings) : [];
+}
+
+beforeEach(resetMock);
+
+describe('an event that follows the contract', () => {
+  it.each(validCases())('is accepted: $name', async ({ event }) => {
+    const id = randomUUID();
+
+    expectAccepted(await postInquiry({ ...(event as Event), id }, { keepId: true }), id);
+  });
+});
+
+describe('an event that breaks the contract', () => {
+  it.each(invalidCases())('is refused: $name', async (testCase) => {
+    const { event, rule, path } = testCase;
+    // A string would be sent as raw bytes, not as a JSON string.
+    const answer = await postInquiry(typeof event === 'string' ? JSON.stringify(event) : event, {
+      keepId: true,
+    });
+
+    expect(details(answer)).toContain(expectedDetail(testCase));
+    for (const value of strings(event).filter((text) => text.length > 3)) {
+      expect(answer.text).not.toContain(value);
+    }
+    if (rule === 'additionalProperties') {
+      expect(answer.text).not.toContain(path.split('/').at(-1));
+    }
+    expect(await mockRequests()).toEqual([]);
+  });
+
+  // With Content-Type application/json n8n parses the body itself: see below.
+  it.each([
+    ['an unparseable body', '{', 'application/octet-stream', '$: not valid JSON'],
+    ['an empty body', '', 'application/json', '$: not valid JSON'],
+    ['a bare string', '"a bare string"', 'application/json', '$: type'],
+  ])('is refused: %s', async (_name, body, contentType, detail) => {
+    const answer = await postInquiry(body, { headers: { 'Content-Type': contentType } });
+
+    expect(details(answer)).toEqual([detail]);
+    expect(await mockRequests()).toEqual([]);
+  });
+
+  // n8n answers before the workflow starts, so neither the signature nor our body is involved.
+  it.each([
+    ['correctly signed', undefined],
+    ['wrongly signed', `sha256=${'0'.repeat(64)}`],
+  ])('is refused by n8n itself when unparseable JSON is %s', async (_name, signature) => {
+    const answer = await postInquiry('{', signature === undefined ? {} : { signature });
+
+    expect(answer.status).toBe(422);
+    expect(answer.json).toMatchObject({ message: 'Failed to parse request body' });
+    expect(await mockRequests()).toEqual([]);
+  });
+});
+
+describe('the signature', () => {
+  const event = plumbing();
+  const serialisations: [string, (sent: Event) => string][] = [
+    ['extra whitespace', (sent) => ` \n${JSON.stringify(sent, null, 6)}\n\n`],
+    [
+      'another key order',
+      (sent) => JSON.stringify(Object.fromEntries(Object.entries(sent).reverse())),
+    ],
+    [
+      'escaped characters',
+      (sent) =>
+        JSON.stringify({ ...sent, data: { ...sent.data, name: 'Ren@' } }).replace('@', '\\u00e9'),
+    ],
+  ];
+
+  it.each(serialisations)('covers the bytes as sent: %s', async (_name, serialise) => {
+    const sent = { ...event, id: randomUUID() };
+
+    expectAccepted(await postInquiry(serialise(sent)), sent.id);
+  });
+
+  const raw = JSON.stringify(event);
+  const good = (timestamp: number): string => sign(inboundSecret(), timestamp, raw);
+  const changeLastDigit = (signature: string): string =>
+    `${signature.slice(0, -1)}${signature.endsWith('0') ? '1' : '0'}`;
+
+  it.each([
+    ['another secret', () => ({ secret: `${inboundSecret()}x` })],
+    ['one changed digit', () => ({ timestamp: now(), signature: changeLastDigit(good(now())) })],
+    ['63 digits', () => ({ timestamp: now(), signature: good(now()).slice(0, -1) })],
+    ['no sha256= prefix', () => ({ timestamp: now(), signature: good(now()).slice(7) })],
+    [
+      'upper-case digits',
+      () => ({ timestamp: now(), signature: `sha256=${good(now()).slice(7).toUpperCase()}` }),
+    ],
+    ['no signature header', () => ({ omitHeaders: ['X-Fixwell-Signature'] })],
+    ['no timestamp header', () => ({ omitHeaders: ['X-Fixwell-Timestamp'] })],
+    ['a timestamp that is a word', () => ({ timestamp: 'abc' })],
+    ['a negative timestamp', () => ({ timestamp: '-5' })],
+    ['a timestamp 301 s old', () => ({ timestamp: now() - 301 })],
+    [
+      'the signature of another body',
+      () => ({ timestamp: now(), signature: sign(inboundSecret(), now(), `${raw} `) }),
+    ],
+    ['the signature of another second', () => ({ timestamp: now() + 1, signature: good(now()) })],
+  ])('is refused with %s', async (_name, options) => {
+    await expectUnauthorized(await postInquiry(raw, options()));
+  });
+
+  it('is refused with a timestamp 301 s ahead', async () => {
+    // Right after a second begins, so that the server cannot reach the next one in time.
+    await expect.poll(() => Date.now() % 1000, { interval: 5, timeout: 3000 }).toBeLessThan(100);
+
+    await expectUnauthorized(await postInquiry(raw, { timestamp: now() + 301 }));
+  });
+
+  it.each([-299, 299])('is accepted with a timestamp %i s from now', async (offset) => {
+    const sent = plumbing();
+
+    expectAccepted(await postInquiry(sent, { keepId: true, timestamp: now() + offset }), sent.id);
+  });
+
+  it('is refused for bytes that are not UTF-8', async () => {
+    const bytes = Uint8Array.from(Buffer.from('{"name":"Ren\u00e9"}', 'latin1'));
+    const timestamp = now();
+    const digest = createHmac('sha256', inboundSecret())
+      .update(`${String(timestamp)}.`)
+      .update(bytes)
+      .digest('hex');
+
+    await expectUnauthorized(
+      await postInquiry(bytes, { timestamp, signature: `sha256=${digest}` }),
+    );
+  });
+
+  it('is checked before the payload', async () => {
+    const [broken] = invalidCases();
+
+    await expectUnauthorized(await postInquiry(broken?.event, { secret: 'not-the-secret' }));
+  });
+});
+
+describe('a repeated delivery', () => {
+  it('is answered as a duplicate, whatever its content', async () => {
+    const event = plumbing();
+    const send = (sent: Event): Promise<Answer> => postInquiry(sent, { keepId: true });
+    expectAccepted(await send(event), event.id);
+
+    for (const repeat of [event, { ...event, data: { ...event.data, message: 'Changed.' } }]) {
+      const answer = await send(repeat);
+
+      expect(answer.json).toEqual(duplicate(event.id));
+      expect(answer.status).toBe(200);
+    }
+
+    const id = randomUUID();
+    expectAccepted(await send({ ...event, id }), id);
+  });
+});
+
+describe('the webhook', () => {
+  it('does not answer GET', async () => {
+    const response = await fetch(`${inject('stack').n8nUrl}/webhook/inquiry`);
+    await response.body?.cancel();
+
+    expect(response.status).toBe(404);
+  });
+
+  // Trailing whitespace keeps the event valid, so only the size can be what is refused.
+  const padded = (event: Event, bytes: number): string => JSON.stringify(event).padEnd(bytes, ' ');
+
+  it('takes a body just under the size limit', async () => {
+    const event = plumbing();
+
+    expectAccepted(await postInquiry(padded(event, 1000 * 1024)), event.id);
+  });
+
+  it('refuses a body over the size limit', async () => {
+    const answer = await postInquiry(padded(plumbing(), 2 * 1024 * 1024));
+
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect(await mockRequests()).toEqual([]);
+  });
+});

@@ -79,6 +79,8 @@ services:
       N8N_PROXY_HOPS: ${N8N_PROXY_HOPS:-0}
       N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://localhost:5678/}
       GENERIC_TIMEZONE: Europe/Bucharest
+      # MiB (default 16). Applies to webhook bodies, except multipart/form-data. An inquiry is a few KiB.
+      N8N_PAYLOAD_SIZE_MAX: '1'
 
       EXECUTIONS_TIMEOUT: '120'
       # Caps what a workflow's own settings can raise the timeout to.

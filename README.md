@@ -20,19 +20,26 @@ each part.
 
 ## Demonstrated features
 
-| Feature                                                        | Status              |
-| -------------------------------------------------------------- | ------------------- |
-| Self-hosted n8n with workflows as code and an automated import | built, runs locally |
-| Inquiry intake with masking and AI classification in n8n       | planned             |
-| HubSpot contacts and deals created from inquiries              | planned             |
-| Slack alerts with action buttons                               | planned             |
-| Google Sheets and Gmail steps                                  | planned             |
-| Inbound email processed over IMAP                              | planned             |
-| Sending domain with SPF, DKIM and DMARC                        | planned             |
-| Error workflow, retries and a tested failure path              | planned             |
+| Feature                                                        | Status                            |
+| -------------------------------------------------------------- | --------------------------------- |
+| Self-hosted n8n with workflows as code and an automated import | built, runs locally               |
+| Inquiry intake with masking and AI classification in n8n       | built, runs locally against mocks |
+| HubSpot contacts and deals created from inquiries              | built, runs locally against mocks |
+| Slack alerts with action buttons                               | built, runs locally against mocks |
+| Google Sheets and Gmail steps                                  | planned                           |
+| Inbound email processed over IMAP                              | planned                           |
+| Sending domain with SPF, DKIM and DMARC                        | planned                           |
+| Error workflow, retries and a tested failure path              | planned                           |
 
 Nothing is deployed yet. `showcase.yml` lists each feature and, once it is live, its
 address, how to try it, and where its source and tests are.
+
+## Inquiry intake
+
+A signed webhook takes an inquiry, checks it against its contract, classifies it with Claude,
+writes a HubSpot contact and deal, posts a Slack alert and forwards the result to the
+operations app. Locally, the mock server answers for all of these services.
+[How it works, what each service receives and how to try it](docs/inquiry-intake.md).
 
 ## Running it locally
 
@@ -51,8 +58,14 @@ You need Docker with Compose, and Node 22.18 or newer.
    ```
 
    Fill in `POSTGRES_PASSWORD`, `DB_POSTGRESDB_PASSWORD`, `N8N_ENCRYPTION_KEY` and
-   `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with `openssl rand -hex 24`. The
-   fifth required value is the password hash from the next step.
+   `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with `openssl rand -hex 24`.
+
+   Also fill in the secrets of the services the workflows call: `INBOUND_HMAC_SECRET`,
+   `OPS_APP_HMAC_SECRET`, `ANTHROPIC_API_KEY`, `HUBSPOT_ACCESS_TOKEN` and `SLACK_BOT_TOKEN`.
+   With the bundled mock server any made-up non-empty value works. Do not use real keys with
+   the mock server, because it records what it receives.
+
+   The last required value is the password hash from the next step.
 
 3. Hash the owner password. It needs at least 12 characters and at most 72 bytes.
 
@@ -65,7 +78,7 @@ You need Docker with Compose, and Node 22.18 or newer.
 
 4. Keep `N8N_SECURE_COOKIE=false`, as set in `.env.example`, for local use over plain http.
 
-5. Start the stack, then import and publish the workflows:
+5. Start the stack, import the credentials, then import and publish the workflows:
 
    ```sh
    npm run up
@@ -109,15 +122,19 @@ It runs three layers in order:
   form and pass the checks for embedded credentials, known token formats, literal values
   under secret-looking keys, and email addresses outside `example.com`.
 - Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint
-  including its command line, the failure paths of the import script against a stub
-  `docker`, and the masking of secrets in test output. They do not need Docker.
+  including its command line, the event contracts and the table of inquiry cases (with a test
+  that the cases notice every rule of the contract), the signing helper, the credential
+  builder, the failure paths of the import scripts against a stub `docker`, and the masking of
+  secrets in test output. They do not need Docker.
 - Integration tests (`npm run test:integration`): start the real stack with generated
   secrets. They check health, authentication on the editor API, which parts of the
   public API are switched off, the imported and published webhook, request recording by the mock server, a
-  database role without superuser rights, non-root containers, loopback-only ports and the
-  export round trip.
+  database role without superuser rights, non-root containers, loopback-only ports, the
+  imported credentials, the outbound address rules and the export round trip. The gate and
+  pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed events and
+  check the answers and what the mock server received.
 
-The integration run needs Docker and takes about a minute once the images are downloaded.
+The integration run needs Docker and takes a few minutes once the images are downloaded.
 It uses a fixed project name and fixed ports, so run one at a time; a run that was
 interrupted is cleaned up by the next run.
 Set `KEEP_STACK=1` to keep the test stack running after a run whose startup succeeded. It
@@ -162,9 +179,9 @@ scans the whole history with gitleaks.
 ## Mock server
 
 `mocks/` holds a small HTTP server without dependencies. It stands in for the external APIs
-the workflows will call. It records every request under `/<service>/...`, and you can
-program its responses through `/__control/...`. The current tests check that it records
-requests and returns programmed responses. It is part of the local and test stack only.
+the workflows call. It records every request under `/<service>/...`, and you can
+program its responses through `/__control/...`. By default it answers the calls of the
+inquiry intake with success responses. It is part of the local and test stack only.
 
 ## Security notes
 

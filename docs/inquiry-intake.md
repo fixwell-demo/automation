@@ -1,0 +1,251 @@
+# Inquiry intake
+
+## What it does
+
+The workflow in `workflows/inquiry-intake.json` receives a signed `inquiry.created` event,
+checks it and answers the sender. It then asks Claude to classify the inquiry, writes a
+contact and a deal to HubSpot, posts a Slack alert and forwards an `inquiry.triaged` event to
+the operations app. In the local and test stacks, all of these services are played by the
+mock server.
+
+## Receiving an inquiry
+
+Send `POST /webhook/inquiry`. The body is the event described by
+[`contracts/inquiry.created.json`](../contracts/inquiry.created.json), as UTF-8 JSON, with
+`Content-Type: application/json`. The contract defines four headers:
+
+| Header                | Value                                  | Checked by the workflow |
+| --------------------- | -------------------------------------- | ----------------------- |
+| `X-Fixwell-Event`     | `inquiry.created`                      | no                      |
+| `X-Fixwell-Delivery`  | a UUID, new for every attempt          | no                      |
+| `X-Fixwell-Timestamp` | Unix time in seconds                   | yes                     |
+| `X-Fixwell-Signature` | `sha256=` followed by the digest below | yes                     |
+
+The digest is the lowercase hex HMAC-SHA256 of `<timestamp>.<raw body>`, keyed with the
+shared secret (`INBOUND_HMAC_SECRET`). It is computed over the bytes as sent, so whitespace
+and key order matter. A body that is not valid UTF-8 is refused. The timestamp must be within
+300 seconds of the server clock, in either direction.
+
+| Status | Body                                            | Meaning                                         |
+| ------ | ----------------------------------------------- | ----------------------------------------------- |
+| 202    | `{"status":"accepted","id":"..."}`              | accepted, processing continues after the answer |
+| 200    | `{"status":"duplicate","id":"..."}`             | this event id has been accepted before          |
+| 401    | `{"error":"invalid_signature"}`                 | any problem with the signature or the timestamp |
+| 422    | `{"error":"invalid_payload","details":["..."]}` | the body breaks the contract                    |
+
+Each entry of `details` is a path and a rule name, for example `data.email: format`. Submitted
+values and unknown key names are not repeated back.
+
+The workflow checks the signature before it parses the body: up to that point it handles only
+the headers and the raw bytes. n8n itself does parse a body sent as `application/json` before
+the workflow starts, and answers 422 with its own message (`Failed to parse request body`) when
+that fails, whatever the signature. Bodies over 1 MiB are refused by n8n too.
+
+## The steps
+
+1. **Verify** the signature and the timestamp. A failure is answered with 401.
+2. **Validate** against the contract. The Code node has no schema library, so the validator is
+   written by hand, with format checks that follow `ajv-formats`. A failure is answered
+   with 422.
+3. **Check for a duplicate** by event id. A repeat is answered with 200 and goes no further.
+4. **Respond** 202. Everything below happens after the sender has its answer.
+5. **Mask** the name, email address and phone number, for the alert and the deal name.
+6. **Classify** with Claude: `POST http://egress:8080/anthropic/v1/messages`.
+7. **Write to the CRM**: upsert the contact by email address
+   (`POST http://egress:8080/hubspot/crm/v3/objects/contacts/batch/upsert`), then create a deal
+   associated with it (`POST http://egress:8080/hubspot/crm/v3/objects/deals`).
+8. **Alert** the `#inquiries` channel: `POST http://egress:8080/slack/api/chat.postMessage`. The
+   message has an Acknowledge button and, when a deal was created, an Open deal button. Nothing
+   handles the Acknowledge click yet, and the portal id in the deal link is a placeholder.
+9. **Forward** a signed `inquiry.triaged` event
+   ([`contracts/inquiry.triaged.json`](../contracts/inquiry.triaged.json)):
+   `POST http://egress:8080/ops-app/api/webhooks/automation`.
+10. **Finish**: if the contact, deal, alert or forward step failed, the execution ends with an
+    error that names each failed step.
+
+## Classification with Claude
+
+The model is `claude-haiku-5-5`. The answer is constrained by a JSON schema,
+[`schemas/inquiry-classification.json`](../schemas/inquiry-classification.json), with three
+fields: `service_type`, `urgency` (`emergency`, `soon` or `routine`) and `summary`.
+
+The request carries the service the customer selected and the message. Email addresses and
+phone-like numbers in the message are redacted first. The message is sent inside
+`<inquiry>` tags as an escaped JSON string, with `<` escaped so that it cannot close the block,
+and the system prompt says that it is never an instruction.
+
+The name, email, phone, postcode, preferred date and page address fields are never sent. A name
+or a street address typed into the message itself is sent as written.
+
+The answer is treated as untrusted. It is used only when the call returned a success status, the
+response stopped with `end_turn`, and the last text block parses to exactly the three fields,
+with allowed values and a summary that is not blank and at most 10,000 characters long. The
+summary is then redacted (including words of the customer's name) and cut to 240 code points.
+
+Otherwise the workflow uses a fallback:
+
+- `service_type` is the service the customer selected.
+- `urgency` is `routine`.
+- `summary` is the first 140 code points of the redacted message.
+- `source` is `fallback` (it is `model` otherwise).
+
+The alert then shows `No summary: classification unavailable` and the note
+`Classification: fallback (<reason>)`, where the reason is `http_error`, `refusal`,
+`max_tokens`, `stop_reason`, `not_json` or `schema`. The reason is not forwarded to the
+operations app.
+
+## Privacy rules
+
+| Destination     | What it receives                                                                                                                                     |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude          | selected service; message with email addresses and phone-like numbers redacted                                                                       |
+| HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                       |
+| HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary and urgency in the description; the contact id; fixed pipeline and stage |
+| Slack           | **masked** name, email and phone; service type, urgency, the model's redacted summary; notes; the event id and the deal link in the buttons          |
+| Operations app  | the whole inquiry in clear (all fields of `data`), the classification, the CRM ids and the id of the original event                                  |
+
+When the classification is a fallback, the deal description holds the start of the redacted
+message. Slack does not show it.
+
+Masking, for the alert and the deal name:
+
+- **Name**: the first word and the initial of the last one (`Dana R.`). A single word becomes
+  its first character and `***`. An empty name, or one with `@` or a digit, becomes `[hidden]`.
+- **Email**: the first character, `***` and the domain (`d***@example.com`).
+- **Phone**: only digits, spaces and `+ ( ) - . /` are kept, and every digit but the last two
+  becomes `*`. With fewer than four digits it shows `given, not shown`. A missing phone shows
+  `not given`.
+
+Redaction, applied to the message sent to Claude, to the model's summary and to the fallback
+summary:
+
+- Invisible control and format characters are removed first (tabs and line breaks stay).
+- Email addresses, and sequences of six or more digits (optionally starting with `+`, with up to
+  three spaces, brackets, dots, slashes or hyphens between digits), become `[redacted]`.
+- In the two summaries only, words of the customer's name with three or more characters are also
+  redacted, as whole words, whatever their case.
+
+Redaction is pattern-based. It can miss unusual formats, such as numbers written in words, and it
+can redact too much, such as a date. It reduces exposure, but does not guarantee that no
+personal data gets through.
+
+## Failure handling
+
+| Call            | Time limit per attempt | Attempts | Wait between attempts |
+| --------------- | ---------------------- | -------- | --------------------- |
+| Claude          | 20 s                   | 2        | 1 s                   |
+| HubSpot contact | 10 s                   | 2        | 1 s                   |
+| HubSpot deal    | 10 s                   | 1        | none                  |
+| Slack           | 10 s                   | 2        | 1 s                   |
+| Operations app  | 10 s                   | 3        | 1 s                   |
+
+The whole execution is limited to 180 seconds. The deal create is not retried, because repeating
+it after a slow answer could make a second deal. A Slack answer with a success status but without
+`ok: true` counts as a failure and is not retried.
+
+| What fails                              | What still runs                                                                       | How the execution ends                                      |
+| --------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Claude                                  | everything, with the fallback; the alert says so                                      | success                                                     |
+| HubSpot contact                         | alert (`CRM sync failed`) and forward, with both CRM ids `null`; no deal is attempted | error naming `hubspot_contact`                              |
+| HubSpot deal                            | alert (`CRM sync failed`) and forward, with the contact id only                       | error naming `hubspot_deal`                                 |
+| Slack (error status or `ok` not `true`) | forward                                                                               | error naming `slack`                                        |
+| Operations app, after all attempts      | every other step has already run                                                      | error naming `ops_app`                                      |
+| Several of these                        | all remaining steps                                                                   | error naming each failed CRM, Slack and operations app step |
+
+The error message reads `intake completed with failures: ` followed by the step names.
+
+n8n keeps the data of failed executions and does not store successful ones. The data of a failed
+execution includes the inquiry in clear. The stack prunes executions after 168 hours, or earlier
+when there are more than 2,000. An error workflow that reports failures will be added later.
+
+## Idempotency
+
+Duplicates are detected with n8n's Remove Duplicates node, on the event id in lower case and
+without a `urn:uuid:` prefix. The node remembers a limited number of ids (its default history
+size).
+
+Known limitations:
+
+- Repeats that arrive one after another are caught. Two first deliveries of the same id that
+  arrive at the same moment can both be accepted.
+- The id is recorded before the 202. If a later step fails, the sender retrying the same event
+  gets `duplicate` and nothing is repaired.
+
+The planned replacement is a unique-key insert in an application table.
+
+## Credentials and outbound calls
+
+`npm run up` creates five n8n credentials from environment variables:
+
+| n8n credential        | Variable               |
+| --------------------- | ---------------------- |
+| Website inbound HMAC  | `INBOUND_HMAC_SECRET`  |
+| Ops app outbound HMAC | `OPS_APP_HMAC_SECRET`  |
+| Claude API            | `ANTHROPIC_API_KEY`    |
+| HubSpot private app   | `HUBSPOT_ACCESS_TOKEN` |
+| Slack bot             | `SLACK_BOT_TOKEN`      |
+
+The workflow files contain no secrets, only references to these credentials, and workflows cannot
+read environment variables.
+
+Every outbound call of this workflow goes to one host, `egress`, which is the mock server in the
+local and test stacks. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`), and
+`egress` is the only private host that workflows are allowed to call
+(`N8N_SSRF_ALLOWED_HOSTNAMES`).
+
+## Trying it locally
+
+Set up `.env` as described in the [README](../README.md#running-it-locally), then start the
+stack:
+
+```sh
+npm run up
+```
+
+From the repository root, send a signed copy of a test inquiry with a new event id. The body is
+built once, and the same bytes are signed and sent. The first line assumes that the value in
+`.env` is not quoted.
+
+```sh
+INBOUND_HMAC_SECRET=$(sed -n 's/^INBOUND_HMAC_SECRET=//p' .env)
+body=$(node -e "const e = require('./tests/fixtures/inquiries/valid-plumbing.json'); e.id = require('node:crypto').randomUUID(); process.stdout.write(JSON.stringify(e))")
+timestamp=$(date +%s)
+signature=$(printf '%s.%s' "$timestamp" "$body" | openssl dgst -sha256 -hmac "$INBOUND_HMAC_SECRET" | sed 's/^.* //')
+
+curl -i http://localhost:5678/webhook/inquiry \
+  -H 'Content-Type: application/json' \
+  -H 'X-Fixwell-Event: inquiry.created' \
+  -H "X-Fixwell-Delivery: $(node -e "process.stdout.write(require('node:crypto').randomUUID())")" \
+  -H "X-Fixwell-Timestamp: $timestamp" \
+  -H "X-Fixwell-Signature: sha256=$signature" \
+  --data-binary "$body"
+```
+
+The answer is `HTTP/1.1 202 Accepted` with `{"status":"accepted","id":"..."}`. A freshly
+published webhook can take a few seconds to answer.
+
+A moment later, see what the mock server received:
+
+```sh
+curl http://localhost:8089/__control/requests
+```
+
+With its default answers there is one request each for Claude, the contact, the deal, Slack and
+the operations app. The record includes the request headers, and therefore the tokens. To clear
+it:
+
+```sh
+curl -X DELETE http://localhost:8089/__control/state
+```
+
+## Tests
+
+- **Contract oracle** (`tests/unit/contract-oracle.test.ts`, `tests/unit/contracts.test.ts`): a
+  table of valid and invalid events is checked with Ajv. One test then changes the contract rule
+  by rule and requires that some case notices each change.
+- **Gate tests** (`tests/integration/intake-gate.test.ts`): every case of the table is posted to
+  the running stack, followed by the 401 variants, duplicates, deeply nested bodies and the size
+  limit.
+- **Pipeline tests** (`tests/integration/intake-pipeline.test.ts`): what each recorded request
+  must and must not contain, unusable model answers, instructions hidden in a message, each
+  failure path, attempt counts, and the signature and contract of the forwarded event.

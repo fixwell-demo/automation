@@ -14,24 +14,24 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/inquiry-intake.json
+    tests: tests/integration/intake-pipeline.test.ts
     runs:
   - skill: hubspot-crm-integration
     title: HubSpot contacts and deals created from inquiries
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/inquiry-intake.json
+    tests: tests/integration/intake-pipeline.test.ts
     runs:
   - skill: slack-integration
     title: Slack alerts with action buttons
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/inquiry-intake.json
+    tests: tests/integration/intake-pipeline.test.ts
     runs:
   - skill: google-workspace-apis
     title: Google Sheets and Gmail steps

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the deployed image and runs deploy/compose.yml with it the way the server does, with
 # generated secrets and a network of its own in place of `edge`, then checks the result, including
-# one signed inquiry through the intake workflow against the mock server of the stack.
+# signed inquiries through the intake workflow against the mock server of the stack, after the
+# first start and after a restart.
 # Everything it creates is named automation-smoke..., apart from the image tag, and is removed.
 #
 # KEEP_IMAGE=1  keep the ghcr.io/fixwell-demo/automation:smoke tag
@@ -112,9 +113,12 @@ networks:
     external: true
 YAML
 
+# Prints how long it took: the server gives up after the same 180 seconds.
 up() {
+  started=$(date +%s)
   compose up -d --wait --wait-timeout 180 --remove-orphans --no-build ||
     fail 'the stack did not become healthy'
+  step "up --wait took $(($(date +%s) - started))s"
 }
 
 # Runs wget from a throwaway container on the network the proxy would use.
@@ -126,7 +130,8 @@ get() {
 # Posts standard input to the inquiry webhook from a throwaway container on the network the proxy
 # would use, and prints "<status> <body>". With INBOUND_HMAC_SECRET set, the input is an inquiry
 # that gets a new id and is signed as the website signs it. The secret travels in the environment,
-# not on a command line.
+# not on a command line. Values derived from the id mark what each service is sent (see
+# mock_script): the marker is in letters, because the workflow redacts long numbers.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 post_script='
 const { createHmac, randomUUID } = require("node:crypto");
@@ -135,7 +140,14 @@ const { createHmac, randomUUID } = require("node:crypto");
   const headers = { "content-type": "application/json" };
   const secret = process.env.INBOUND_HMAC_SECRET;
   if (secret) {
-    body = JSON.stringify({ ...JSON.parse(body), id: randomUUID() });
+    const id = randomUUID();
+    const marker = id.replace(/-/g, "").replace(/./g, (hex) => "abcdefghijklmnop"[parseInt(hex, 16)]);
+    const event = JSON.parse(body);
+    event.id = id;
+    event.data.inquiry_id = parseInt(id.slice(0, 8), 16) + 1;
+    event.data.email = `smoke.${marker}@example.com`;
+    event.data.message += ` Reference ${marker}.`;
+    body = JSON.stringify(event);
     const timestamp = String(Math.floor(Date.now() / 1000));
     const digest = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
     Object.assign(headers, {
@@ -179,22 +191,28 @@ wait_for_webhooks() {
   step '/webhook/inquiry refuses an unsigned request'
 }
 
-# Runs inside the stack, the only place the mock is reachable from. It names what is missing and
+# Runs inside the stack, the only place the mock is reachable from, with the event id of one
+# inquiry as its argument: only requests made for that inquiry count. It names what is missing and
 # never prints a recorded request: their headers hold the tokens.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 mock_script='
+const id = process.argv[1];
+const marker = id.replace(/-/g, "").replace(/./g, (hex) => "abcdefghijklmnop"[parseInt(hex, 16)]);
 const wanted = [
-  "anthropic /v1/messages",
-  "hubspot /crm/v3/objects/contacts/batch/upsert",
-  "hubspot /crm/v3/objects/deals",
-  "slack /api/chat.postMessage",
-  "ops-app /api/webhooks/automation",
+  ["anthropic /v1/messages", marker],
+  ["hubspot /crm/v3/objects/contacts/batch/upsert", marker],
+  ["hubspot /crm/v3/objects/deals", `(inquiry ${parseInt(id.slice(0, 8), 16) + 1})`],
+  ["slack /api/chat.postMessage", id],
+  ["ops-app /api/webhooks/automation", id],
 ];
 fetch("http://egress:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
   .then((response) => response.json())
   .then(({ requests }) => {
-    const seen = new Set(requests.map((r) => `${r.service} ${r.path}`));
-    const missing = wanted.filter((call) => !seen.has(call));
+    const missing = wanted
+      .filter(([call, mark]) => !requests.some(
+        (r) => `${r.service} ${r.path}` === call && JSON.stringify(r.body).includes(mark),
+      ))
+      .map(([call]) => call);
     if (missing.length === 0) return;
     console.log(`not received: ${missing.join(", ")}`);
     process.exit(1);
@@ -207,17 +225,16 @@ fetch("http://egress:8080/__control/requests", { signal: AbortSignal.timeout(500
 assert_intake_reaches_the_mock() {
   answer=$(INBOUND_HMAC_SECRET=$inbound_secret post_inquiry \
     <tests/fixtures/inquiries/valid-plumbing.json) || true
-  case $answer in
-    '202 {"status":"accepted",'*) ;;
-    *) fail "a signed inquiry was not accepted: $answer" ;;
-  esac
+  id=$(printf '%s\n' "$answer" |
+    sed -n 's/^202 {"status":"accepted","id":"\([0-9a-f-]\{36\}\)"}$/\1/p')
+  [ -n "$id" ] || fail "a signed inquiry was not accepted: $answer"
   step 'a signed inquiry is accepted'
   deadline=$(($(date +%s) + 60))
-  until missing=$(compose exec -T automation node -e "$mock_script" 2>&1); do
+  until missing=$(compose exec -T automation node -e "$mock_script" "$id" 2>&1); do
     [ "$(date +%s)" -lt "$deadline" ] || fail "the mock after 60s: $missing"
     sleep 2
   done
-  step 'the mock received the Claude, HubSpot, Slack and ops app requests'
+  step 'the mock received its Claude, HubSpot, Slack and ops app requests'
 }
 
 # /webhook/ is routed publicly but matches no webhook: it must answer 404, without the editor page.
@@ -292,7 +309,11 @@ up
 wait_for_webhooks
 
 step 'restart of automation'
+restarted=$(date +%s)
 compose restart automation
 wait_for_webhooks
+step "both webhooks answered $(($(date +%s) - restarted))s after the restart began"
+# The credentials were imported again, this time next to the data key n8n made for itself.
+assert_intake_reaches_the_mock
 
 step 'passed'

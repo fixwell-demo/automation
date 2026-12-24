@@ -2,7 +2,8 @@
 # Builds the deployed image and runs deploy/compose.yml with it the way the server does, with
 # generated secrets and a network of its own in place of `edge`, then checks the result, including
 # signed inquiries through the intake workflow against the mock server of the stack, after the
-# first start and after a restart, and the application database with its `reset` service.
+# first start and after a restart, the public run log, and the application database with its `reset`
+# service.
 # Everything it creates is named automation-smoke..., apart from the image tag, and is removed.
 #
 # KEEP_IMAGE=1  keep the ghcr.io/fixwell-demo/automation:smoke tag
@@ -173,7 +174,78 @@ post_inquiry() {
     --entrypoint node "$image" -e "$post_script"
 }
 
-# n8n can start serving the two workflows seconds apart.
+# Asks for the run log as the hub does, from a throwaway container on the network the proxy would
+# use, and prints the status, the CORS header and the body as one JSON line.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+run_log_script='
+fetch(`http://automation:5678/webhook/runs?skill=${process.argv[1]}`, {
+  headers: { origin: "https://fixwelldemo.com" }, signal: AbortSignal.timeout(5000),
+})
+  .then(async (response) => {
+    const allow = response.headers.get("access-control-allow-origin");
+    console.log(JSON.stringify({ status: response.status, allow, text: await response.text() }));
+  })
+  .catch((error) => {
+    console.log(error.message);
+    process.exit(1);
+  });'
+
+# Checks such a line. `refusal` takes the expected "<status> <body>". Everything else expects the
+# list: `run` also the successful run of a smoke inquiry at the given time (the list names no event),
+# `fixtures` also exactly the demo rows. The body is public, so it may be printed.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+run_log_check='
+const [wanted, value] = process.argv.slice(1);
+const line = require("node:fs").readFileSync(0, "utf8");
+const fail = (why) => {
+  console.log(`${why}: ${line.slice(0, 600)}`);
+  process.exit(1);
+};
+if (!line.startsWith("{")) fail("no answer");
+const { status, allow, text } = JSON.parse(line);
+if (wanted === "refusal") {
+  if (`${status} ${text}` !== value) fail(`not ${value}`);
+  process.exit(0);
+}
+if (status !== 200) fail("not 200");
+if (allow !== "https://fixwelldemo.com") fail("not open to the hub");
+const { runs } = JSON.parse(text);
+if (!Array.isArray(runs)) fail("no list of runs");
+if (wanted === "run") {
+  const found = runs.some(
+    (run) => run.at === value && run.result === "ok" && run.input.endsWith("(s***@example.com)"),
+  );
+  if (!found) fail(`the run of ${value} is not listed`);
+}
+if (wanted === "fixtures") {
+  const fixtures = require("./db/fixtures/intake_runs.json")
+    .sort((a, b) => a.minutes_ago - b.minutes_ago)
+    .map((row) => [
+      `${row.service_type} inquiry from ${row.masked_name} (${row.masked_email})`,
+      `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`,
+      row.duration_ms,
+      row.result,
+    ]);
+  const listed = runs.map((run) => [run.input, run.output, run.duration_ms, run.result]);
+  if (JSON.stringify(listed) !== JSON.stringify(fixtures)) fail("not the demo rows");
+}'
+
+# Takes the skill, then the arguments of the check above. Polls: n8n serves a published workflow
+# some seconds after publishing it.
+wait_for_run_log() {
+  run_log_deadline=$(($(date +%s) + 60))
+  while :; do
+    answer=$(docker run --rm --name "$probe" --network "$network" --entrypoint node "$image" \
+      -e "$run_log_script" "$1" 2>&1) || true
+    if reason=$(printf '%s\n' "$answer" | node -e "$run_log_check" "$2" "${3:-}" 2>&1); then
+      break
+    fi
+    [ "$(date +%s)" -lt "$run_log_deadline" ] || fail "/webhook/runs?skill=$1 after 60s: $reason"
+    sleep 2
+  done
+}
+
+# n8n can start serving the workflows seconds apart.
 wait_for_webhooks() {
   deadline=$(($(date +%s) + 90))
   while :; do
@@ -191,6 +263,8 @@ wait_for_webhooks() {
     sleep 2
   done
   step '/webhook/inquiry refuses an unsigned request'
+  wait_for_run_log n8n-ai-inquiry-triage list
+  step '/webhook/runs lists runs for the hub'
 }
 
 # Runs inside the stack, the only place the mock is reachable from, with the event id of one
@@ -264,7 +338,8 @@ assert_no_page_on_bare_webhook_path() {
 }
 
 # Runs in the n8n container, with the connection settings of the migrator. With `dirty` it changes
-# every table, for the reset to undo; then it prints the tables and what they hold.
+# every table, for the reset to undo; then it prints the tables and what they hold. With `time-of`
+# and an event_ref it prints only when that run was.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 database_script='
 const { connect, settings } = require("/fixwell/migrate.cjs");
@@ -272,6 +347,17 @@ const { Client } = require("/usr/local/lib/node_modules/n8n/node_modules/pg");
 (async () => {
   const client = await connect(Client, settings(process.env), { timeoutMs: 10000 });
   const column = async (text) => (await client.query(text)).rows.map((row) => row.v).join(",");
+  if (process.argv[1] === "time-of") {
+    // The time of one run, written as the run log writes it.
+    const { rows } = await client.query(
+      `SELECT to_char(at AT TIME ZONE $$UTC$$, $$YYYY-MM-DD"T"HH24:MI:SS.MS"Z"$$) AS v
+         FROM intake_runs WHERE event_ref = $1`,
+      [process.argv[2]],
+    );
+    console.log(rows.map((row) => row.v).join(","));
+    await client.end();
+    return;
+  }
   if (process.argv[1] === "dirty") {
     await client.query("INSERT INTO processed_events (event_id) VALUES ($1)", ["smoke"]);
     await client.query(
@@ -343,9 +429,23 @@ wait_for_run_row() {
   step 'the run of the signed inquiry is recorded'
 }
 
+# The public list names no event: the run of the last signed inquiry is found by the time that the
+# table holds for its event_ref.
+assert_run_log_shows_the_inquiry() {
+  wait_for_run_row
+  at=$(database time-of "$ref") || fail "the application database: $at"
+  wait_for_run_log n8n-ai-inquiry-triage run "$at"
+  step 'the run log lists the run of the signed inquiry'
+}
+
+assert_run_log_answers_other_skills() {
+  wait_for_run_log workflow-error-handling list
+  wait_for_run_log no-such-skill refusal '404 {"error":"unknown_skill"}'
+  step 'the run log serves the failures and refuses an unknown skill'
+}
+
 assert_database_and_reset() {
   tables=intake_runs,processed_events,workflow_failures
-  wait_for_run_row
   before=$(database dirty) || fail "the application database: $before"
   # processed_events also holds the ids of the inquiries posted above.
   case $before in
@@ -367,6 +467,8 @@ console.log(` | ${list("intake_runs", "event_ref")} | ${list("workflow_failures"
   after=$(database) || fail "the application database: $after"
   [ "$after" = "$tables | $rows" ] || fail "after the reset: $after"
   step 'the reset service leaves exactly the fixture rows'
+  wait_for_run_log n8n-ai-inquiry-triage fixtures
+  step 'the run log is back to the fixture runs'
 }
 
 probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | head -n 1)
@@ -379,6 +481,9 @@ assert_intake_reaches_the_mock
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
 assert_no_page_on_bare_webhook_path
+assert_run_log_shows_the_inquiry
+assert_run_log_answers_other_skills
+# Last of the checks of the data: it replaces the rows of the inquiry with the fixtures.
 assert_database_and_reset
 assert_databases_are_closed_to_each_other
 
@@ -422,8 +527,9 @@ step 'restart of automation'
 restarted=$(date +%s)
 compose restart automation
 wait_for_webhooks
-step "both webhooks answered $(($(date +%s) - restarted))s after the restart began"
+step "the webhooks answered $(($(date +%s) - restarted))s after the restart began"
 # The credentials were imported again, this time next to the data key n8n made for itself.
 assert_intake_reaches_the_mock
+assert_run_log_shows_the_inquiry
 
 step 'passed'

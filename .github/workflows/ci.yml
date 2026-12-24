@@ -215,6 +215,22 @@ jobs:
             fi
             sleep 5
           done
+      # Asked as the hub asks from a visitor's browser.
+      - name: Check that the run log is public
+        run: |
+          url='https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage'
+          deadline=$((SECONDS + 180))
+          until [ "$(curl -sS --max-time 10 -H 'Origin: https://fixwelldemo.com' \
+            -D "$RUNNER_TEMP/runs.headers" -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' "$url")" = 200 ] &&
+            jq -e '.runs | type == "array"' "$RUNNER_TEMP/runs.json" >/dev/null &&
+            grep -qi '^access-control-allow-origin: https://fixwelldemo\.com[[:space:]]*$' \
+              "$RUNNER_TEMP/runs.headers"; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo 'the run log did not answer 200 with a list and the CORS header within 3 minutes' >&2
+              exit 1
+            fi
+            sleep 5
+          done
       - name: Check that only webhooks are public
         run: |
           for path in / /rest/settings; do

@@ -96,7 +96,9 @@ services:
       N8N_CONCURRENCY_PRODUCTION_LIMIT: '5'
     read_only: true
     tmpfs:
-      - /tmp
+      # Uploaded files pass through here, at most 1 MiB a request: room for 64 such requests at
+      # once, and at most a twelfth of mem_limit, which these pages count towards.
+      - /tmp:size=64m
       # n8n writes the editor's static files here at every start.
       - /home/node/.cache:uid=1000,gid=1000
     volumes:
@@ -126,6 +128,17 @@ services:
       - traefik.http.middlewares.automation-webhooks.ratelimit.burst=20
       # Per visitor: the last X-Forwarded-For entry, not the address of the Cloudflare edge.
       - traefik.http.middlewares.automation-webhooks.ratelimit.sourcecriterion.ipstrategy.depth=1
+      # The run log is public and every call runs a workflow, so a tighter limit keeps it from
+      # occupying the five execution slots. The longer rule wins over the router above. A prefix,
+      # because n8n also serves the path with a trailing slash, and the policy allows no priority.
+      - traefik.http.routers.automation-runs.rule=Host(`flows.fixwelldemo.com`) && PathPrefix(`/webhook/runs`)
+      - traefik.http.routers.automation-runs.entrypoints=websecure
+      - traefik.http.routers.automation-runs.tls=true
+      - traefik.http.routers.automation-runs.service=automation
+      - traefik.http.routers.automation-runs.middlewares=automation-runs
+      - traefik.http.middlewares.automation-runs.ratelimit.average=2
+      - traefik.http.middlewares.automation-runs.ratelimit.burst=10
+      - traefik.http.middlewares.automation-runs.ratelimit.sourcecriterion.ipstrategy.depth=1
 
   # In this deployment the Claude API, HubSpot, Slack and the ops app are stood in for by this mock
   # server: fixed answers, nothing is passed on. When real accounts exist it must be replaced by a

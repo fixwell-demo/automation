@@ -62,6 +62,6 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/error-handler.json
+    tests: tests/integration/error-handler.test.ts
     runs:

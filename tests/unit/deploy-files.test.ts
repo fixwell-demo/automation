@@ -1,0 +1,93 @@
+// What deploy/compose.yml and the deploy job promise about the public run log and about the size of
+// the temporary directory of n8n.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+import { ROOT } from '../integration/env.ts';
+
+const read = (file: string): string => readFileSync(join(ROOT, file), 'utf8');
+const deploy = read('deploy/compose.yml');
+const ci = read('.github/workflows/ci.yml');
+
+/** The `traefik.*` labels of the deploy file, by key. */
+const labels = new Map(
+  [...deploy.matchAll(/^ {6}- (traefik\.[^=]+)=(.*)$/gm)].map((match) => [
+    match[1] ?? '',
+    match[2] ?? '',
+  ]),
+);
+
+const router = (name: string, setting: string): string | undefined =>
+  labels.get(`traefik.http.routers.${name}.${setting}`);
+
+const rateLimit = (name: string, setting: string): string | undefined =>
+  labels.get(`traefik.http.middlewares.${name}.ratelimit.${setting}`);
+
+describe('the router of the run log', () => {
+  it('matches the run log on the public host', () => {
+    expect(router('automation-runs', 'rule')).toBe(
+      'Host(`flows.fixwelldemo.com`) && PathPrefix(`/webhook/runs`)',
+    );
+  });
+
+  // Traefik ranks routers by the length of the rule, and the server's policy allows no `priority`.
+  it('wins over the router of the other webhooks', () => {
+    expect(router('automation-runs', 'rule')?.length).toBeGreaterThan(
+      router('automation', 'rule')?.length ?? Infinity,
+    );
+  });
+
+  it.each(['entrypoints', 'tls'])('has the %s of the other router', (setting) => {
+    expect(router('automation-runs', setting)).toBe(router('automation', setting));
+  });
+
+  it('goes to the same service', () => {
+    expect(router('automation-runs', 'service')).toBe('automation');
+  });
+
+  it('has a tighter rate limit of its own, per visitor', () => {
+    expect(router('automation-runs', 'middlewares')).toBe('automation-runs');
+    expect(rateLimit('automation-runs', 'average')).toBe('2');
+    expect(rateLimit('automation-runs', 'burst')).toBe('10');
+    expect(rateLimit('automation-runs', 'sourcecriterion.ipstrategy.depth')).toBe('1');
+  });
+
+  it('leaves the limit of the other webhooks as it was', () => {
+    expect(router('automation', 'rule')).toBe(
+      'Host(`flows.fixwelldemo.com`) && PathPrefix(`/webhook/`)',
+    );
+    expect(router('automation', 'middlewares')).toBe('automation-webhooks');
+    expect(rateLimit('automation-webhooks', 'average')).toBe('5');
+    expect(rateLimit('automation-webhooks', 'burst')).toBe('20');
+  });
+});
+
+describe('the temporary directory of n8n', () => {
+  it('has a size', () => {
+    const start = deploy.indexOf('\n  automation:\n');
+    const service = deploy.slice(start, deploy.indexOf('\n  egress:\n'));
+
+    expect(service).toMatch(/^ {6}- \/tmp:size=64m$/m);
+  });
+});
+
+describe('the check of the run log after a deploy', () => {
+  const step = /- name: Check that the run log is public[\s\S]*?(?=\n {6}- name:|$)/.exec(ci)?.[0];
+
+  it('asks the public address as the hub does', () => {
+    expect(step).toContain(
+      'https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage',
+    );
+    expect(step).toContain("-H 'Origin: https://fixwelldemo.com'");
+  });
+
+  it('checks the list and the CORS header, within three minutes', () => {
+    expect(step).toContain(`jq -e '.runs | type == "array"'`);
+    expect(step).toContain(
+      "'^access-control-allow-origin: https://fixwelldemo\\.com[[:space:]]*$'",
+    );
+    expect(step).toContain('--max-time 10');
+    expect(step).toContain('SECONDS + 180');
+  });
+});

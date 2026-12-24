@@ -14,6 +14,8 @@ export interface PostOptions {
   omitHeaders?: string[];
   /** Without it an object with a well-formed id is sent with a new one. */
   keepId?: boolean;
+  /** How long to wait for the answer. */
+  timeoutMs?: number;
 }
 
 export interface Answer {
@@ -69,7 +71,7 @@ export async function postInquiry(body: unknown, options: PostOptions = {}): Pro
     method: 'POST',
     headers,
     body: raw,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
   });
   const text = await response.text();
   let json: unknown;

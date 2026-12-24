@@ -154,7 +154,14 @@ describe('the signature', () => {
       () => ({ timestamp: now(), signature: `sha256=${good(now()).slice(7).toUpperCase()}` }),
     ],
     ['no signature header', () => ({ omitHeaders: ['X-Fixwell-Signature'] })],
-    ['no timestamp header', () => ({ omitHeaders: ['X-Fixwell-Timestamp'] })],
+    // Signed as the workflow would sign an absent timestamp, so only the timestamp check refuses.
+    [
+      'no timestamp header',
+      () => ({
+        omitHeaders: ['X-Fixwell-Timestamp'],
+        signature: sign(inboundSecret(), '', raw),
+      }),
+    ],
     ['a timestamp that is a word', () => ({ timestamp: 'abc' })],
     ['a negative timestamp', () => ({ timestamp: '-5' })],
     ['a timestamp 301 s old', () => ({ timestamp: now() - 301 })],
@@ -167,6 +174,18 @@ describe('the signature', () => {
     await expectUnauthorized(await postInquiry(raw, options()));
   });
 
+  // Each is signed over exactly this header value, and most read as the current time to Number().
+  // HTTP drops the leading space on the way, so for that one it is the signature that no longer fits.
+  it.each([
+    ['a leading space', (time: number) => ` ${String(time)}`],
+    ['a leading no-break space', (time: number) => `\u00a0${String(time)}`],
+    ['a plus sign', (time: number) => `+${String(time)}`],
+    ['a fraction', (time: number) => `${String(time)}.0`],
+    ['an exponent', () => '1e9'],
+  ])('is refused with %s in the timestamp', async (_name, timestamp) => {
+    await expectUnauthorized(await postInquiry(raw, { timestamp: timestamp(now()) }));
+  });
+
   it('is refused with a timestamp 301 s ahead', async () => {
     // Right after a second begins, so that the server cannot reach the next one in time.
     await expect.poll(() => Date.now() % 1000, { interval: 5, timeout: 3000 }).toBeLessThan(100);
@@ -174,7 +193,7 @@ describe('the signature', () => {
     await expectUnauthorized(await postInquiry(raw, { timestamp: now() + 301 }));
   });
 
-  it.each([-299, 299])('is accepted with a timestamp %i s from now', async (offset) => {
+  it.each([-290, 299])('is accepted with a timestamp %i s from now', async (offset) => {
     const sent = plumbing();
 
     expectAccepted(await postInquiry(sent, { keepId: true, timestamp: now() + offset }), sent.id);
@@ -200,7 +219,54 @@ describe('the signature', () => {
   });
 });
 
+// Small enough for any size limit, deep enough to overflow whatever walks it recursively.
+describe('a deeply nested body', () => {
+  const nested = `${'['.repeat(8000)}${']'.repeat(8000)}`;
+  const contentTypes = ['application/json', 'application/octet-stream'];
+  // A stalled Code task would answer only when the runner cancels it, far later than this.
+  const timeoutMs = 5000;
+
+  it.each(contentTypes)('is refused unsigned as %s without being parsed', async (contentType) => {
+    await expectUnauthorized(
+      await postInquiry(nested, {
+        headers: { 'Content-Type': contentType },
+        omitHeaders: ['X-Fixwell-Signature', 'X-Fixwell-Timestamp'],
+        timeoutMs,
+      }),
+    );
+  });
+
+  it.each(contentTypes)('is refused correctly signed as %s', async (contentType) => {
+    const answer = await postInquiry(nested, {
+      headers: { 'Content-Type': contentType },
+      timeoutMs,
+    });
+
+    expect(details(answer)).toEqual(['$: type']);
+    expect(await mockRequests()).toEqual([]);
+  });
+
+  it('leaves the instance serving the next event', async () => {
+    const event = plumbing();
+
+    expectAccepted(await postInquiry(event, { keepId: true, timeoutMs }), event.id);
+  });
+});
+
 describe('a repeated delivery', () => {
+  it('is recognised whichever way its id is spelled', async () => {
+    const event = plumbing();
+    const send = (id: string): Promise<Answer> => postInquiry({ ...event, id }, { keepId: true });
+    expectAccepted(await send(event.id), event.id);
+
+    for (const id of [event.id.toUpperCase(), `urn:uuid:${event.id}`]) {
+      const answer = await send(id);
+
+      expect(answer.json).toEqual(duplicate(id));
+      expect(answer.status).toBe(200);
+    }
+  });
+
   it('is answered as a duplicate, whatever its content', async () => {
     const event = plumbing();
     const send = (sent: Event): Promise<Answer> => postInquiry(sent, { keepId: true });

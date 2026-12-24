@@ -22,13 +22,31 @@
       "webhookId": "c7e1a5b9-2d4f-4a86-b3e0-91f5d6c8a214"
     },
     {
-      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000002",
-      "name": "Read request",
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000014",
+      "name": "Keep headers and raw body",
       "parameters": {
-        "jsCode": "const item = $input.first();\nconst headers = item.json.headers ?? {};\n\n// The raw bytes, not the parsed body: the signature covers exactly what was sent.\nconst bytes = item.binary?.data ? await this.helpers.getBinaryDataBuffer(0, 'data') : Buffer.alloc(0);\nconst raw = bytes.toString('utf8');\nconst timestamp = headers['x-fixwell-timestamp'] ?? '';\n\nconst json = {\n  raw,\n  // Invalid UTF-8 is replaced on decoding, so the string would no longer stand for the bytes.\n  raw_is_utf8: Buffer.from(raw, 'utf8').equals(bytes),\n  signed_payload: `${timestamp}.${raw}`,\n  signature_header: headers['x-fixwell-signature'] ?? '',\n  timestamp_header: timestamp,\n};\n\ntry {\n  json.event = JSON.parse(raw);\n} catch {\n  json.parse_error = true;\n}\n\nreturn [{ json }];\n"
+        "include": "selected",
+        "includeFields": "headers",
+        "includeOtherFields": true,
+        "options": {
+          "stripBinary": false
+        }
       },
       "position": [
         220,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000002",
+      "name": "Read request",
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst headers = item.json.headers ?? {};\n\n// The raw bytes, not the parsed body: the signature covers exactly what was sent.\nconst bytes = item.binary?.data ? await this.helpers.getBinaryDataBuffer(0, 'data') : Buffer.alloc(0);\nconst raw = bytes.toString('utf8');\nconst timestamp = headers['x-fixwell-timestamp'] ?? '';\n\n// Nothing is parsed here: the signature has not been checked yet.\nconst json = {\n  raw,\n  // Invalid UTF-8 is replaced on decoding, so the string would no longer stand for the bytes.\n  raw_is_utf8: Buffer.from(raw, 'utf8').equals(bytes),\n  signed_payload: `${timestamp}.${raw}`,\n  signature_header: headers['x-fixwell-signature'] ?? '',\n  timestamp_header: timestamp,\n};\n\nreturn [{ json }];\n"
+      },
+      "position": [
+        440,
         0
       ],
       "type": "n8n-nodes-base.code",
@@ -51,7 +69,7 @@
         "value": "={{ $json.signed_payload }}"
       },
       "position": [
-        440,
+        660,
         0
       ],
       "type": "n8n-nodes-base.crypto",
@@ -61,10 +79,10 @@
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000004",
       "name": "Check signature",
       "parameters": {
-        "jsCode": "const { timingSafeEqual } = require('crypto');\n\nconst TOLERANCE_SECONDS = 300;\nconst { raw_is_utf8, signature_header, timestamp_header, computed_signature } = $input.first().json;\n\nconst signatureMatches = () => {\n  const provided = /^sha256=([0-9a-f]{64})$/.exec(signature_header);\n  if (!provided) return false;\n  const expected = Buffer.from(computed_signature, 'hex');\n  const actual = Buffer.from(provided[1], 'hex');\n  return expected.length === actual.length && timingSafeEqual(expected, actual);\n};\n\nconst isFresh = () =>\n  /^[0-9]{1,12}$/.test(timestamp_header) &&\n  Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp_header)) <= TOLERANCE_SECONDS;\n\nreturn [{ json: { auth_ok: raw_is_utf8 === true && signatureMatches() && isFresh() } }];\n"
+        "jsCode": "const { timingSafeEqual } = require('crypto');\n\nconst TOLERANCE_SECONDS = 300;\nconst { raw, raw_is_utf8, signature_header, timestamp_header, computed_signature } = $input.first().json;\n\nconst signatureMatches = () => {\n  const provided = /^sha256=([0-9a-f]{64})$/.exec(signature_header);\n  if (!provided) return false;\n  const expected = Buffer.from(computed_signature, 'hex');\n  const actual = Buffer.from(provided[1], 'hex');\n  return expected.length === actual.length && timingSafeEqual(expected, actual);\n};\n\nconst isFresh = () =>\n  /^[0-9]{1,12}$/.test(timestamp_header) &&\n  Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp_header)) <= TOLERANCE_SECONDS;\n\nconst auth_ok = raw_is_utf8 === true && signatureMatches() && isFresh();\nreturn [{ json: { auth_ok, raw } }];\n"
       },
       "position": [
-        660,
+        880,
         0
       ],
       "type": "n8n-nodes-base.code",
@@ -98,7 +116,7 @@
         "options": {}
       },
       "position": [
-        880,
+        1100,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -115,7 +133,7 @@
         "responseBody": "{\"error\":\"invalid_signature\"}"
       },
       "position": [
-        1100,
+        1320,
         200
       ],
       "type": "n8n-nodes-base.respondToWebhook",
@@ -125,10 +143,10 @@
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000007",
       "name": "Validate",
       "parameters": {
-        "jsCode": "// Mirrors contracts/inquiry.created.json; change both together. The Code node has no schema library.\n\n// The format checks follow ajv-formats (MIT licence, https://github.com/ajv-validator/ajv-formats),\n// which the tests use as the reference.\nconst UUID = /^(?:urn:uuid:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;\nconst EMAIL =\n  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;\nconst NOT_URI_FRAGMENT = /\\/|:/;\nconst URI = /^(?:[a-z][a-z0-9+\\-.]*:)(?:\\/?\\/(?:(?:[a-z0-9\\-._~!$&'()*+,;=:]|%[0-9a-f]{2})*@)?(?:\\[(?:(?:(?:(?:[0-9a-f]{1,4}:){6}|::(?:[0-9a-f]{1,4}:){5}|(?:[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){4}|(?:(?:[0-9a-f]{1,4}:){0,1}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){3}|(?:(?:[0-9a-f]{1,4}:){0,2}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){2}|(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?::[0-9a-f]{1,4}:|(?:(?:[0-9a-f]{1,4}:){0,4}[0-9a-f]{1,4})?::)(?:[0-9a-f]{1,4}:[0-9a-f]{1,4}|(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?))|(?:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})?::[0-9a-f]{1,4}|(?:(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::)|[Vv][0-9a-f]+\\.[a-z0-9\\-._~!$&'()*+,;=:]+)\\]|(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)|(?:[a-z0-9\\-._~!$&'()*+,;=]|%[0-9a-f]{2})*)(?::\\d*)?(?:\\/(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*|\\/(?:(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\\/(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)?|(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\\/(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)(?:\\?(?:[a-z0-9\\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?(?:#(?:[a-z0-9\\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?$/i;\nconst DATE = /^(\\d\\d\\d\\d)-(\\d\\d)-(\\d\\d)$/;\nconst DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];\nconst TIME = /^(\\d\\d):(\\d\\d):(\\d\\d(?:\\.\\d+)?)(z|([+-])(\\d\\d)(?::?(\\d\\d))?)?$/i;\n\nconst isLeapYear = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);\n\nconst isDate = (text) => {\n  const matches = DATE.exec(text);\n  if (!matches) return false;\n  const [year, month, day] = [Number(matches[1]), Number(matches[2]), Number(matches[3])];\n  const last = month === 2 && isLeapYear(year) ? 29 : DAYS[month];\n  return month >= 1 && month <= 12 && day >= 1 && day <= last;\n};\n\n// A time zone is required.\nconst isTime = (text) => {\n  const matches = TIME.exec(text);\n  if (!matches || !matches[4]) return false;\n  const [hr, min, sec] = [Number(matches[1]), Number(matches[2]), Number(matches[3])];\n  const sign = matches[5] === '-' ? -1 : 1;\n  const zoneHr = Number(matches[6] || 0);\n  const zoneMin = Number(matches[7] || 0);\n  if (zoneHr > 23 || zoneMin > 59) return false;\n  if (hr <= 23 && min <= 59 && sec < 60) return true;\n  // Leap second: only at 23:59 UTC.\n  const utcMin = min - zoneMin * sign;\n  const utcHr = hr - zoneHr * sign - (utcMin < 0 ? 1 : 0);\n  return (utcHr === 23 || utcHr === -1) && (utcMin === 59 || utcMin === -1) && sec < 61;\n};\n\nconst FORMATS = {\n  uuid: (text) => UUID.test(text),\n  email: (text) => EMAIL.test(text),\n  uri: (text) => NOT_URI_FRAGMENT.test(text) && URI.test(text),\n  date: isDate,\n  'date-time': (text) => {\n    const parts = text.split(/t|\\s/i);\n    return parts.length === 2 && isDate(parts[0]) && isTime(parts[1]);\n  },\n};\n\nconst SERVICES = ['plumbing', 'electrical', 'cleaning', 'appliance-repair', 'other'];\n\nconst details = [];\nconst fail = (path, rule) => details.push(`${path || '$'}: ${rule}`);\nconst isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);\n\nconst constant = (expected) => (value, path) => {\n  if (value !== expected) fail(path, 'const');\n};\n\nconst oneOf = (allowed) => (value, path) => {\n  if (!allowed.includes(value)) fail(path, 'enum');\n};\n\nconst integer = (minimum) => (value, path) => {\n  if (!Number.isInteger(value)) fail(path, 'type');\n  else if (value < minimum) fail(path, 'minimum');\n};\n\nconst string =\n  ({ nullable = false, minLength = 0, maxLength = Infinity, format } = {}) =>\n  (value, path) => {\n    if (value === null && nullable) return;\n    if (typeof value !== 'string') return fail(path, 'type');\n    // Code points, as JSON Schema counts them, not UTF-16 units.\n    const length = [...value].length;\n    if (length < minLength) fail(path, 'minLength');\n    if (length > maxLength) return fail(path, 'maxLength');\n    // Skipped for over-long values: the email expression backtracks badly on huge input.\n    if (format && !FORMATS[format](value)) fail(path, 'format');\n  };\n\nconst object = (required, properties) => (value, path) => {\n  if (!isObject(value)) return fail(path, 'type');\n  const childPath = (key) => (path ? `${path}.${key}` : key);\n  // The key itself is not reported: it is submitted text.\n  if (Object.keys(value).some((key) => !Object.hasOwn(properties, key))) {\n    fail(path, 'additionalProperties');\n  }\n  for (const [key, check] of Object.entries(properties)) {\n    if (Object.hasOwn(value, key)) check(value[key], childPath(key));\n    else if (required.includes(key)) fail(childPath(key), 'required');\n  }\n};\n\nconst event = object(['id', 'type', 'version', 'occurred_at', 'source', 'data'], {\n  id: string({ format: 'uuid' }),\n  type: constant('inquiry.created'),\n  version: constant(1),\n  occurred_at: string({ format: 'date-time' }),\n  source: constant('website'),\n  data: object(['inquiry_id', 'name', 'email', 'service', 'message', 'consent'], {\n    inquiry_id: integer(1),\n    name: string({ minLength: 1, maxLength: 120 }),\n    email: string({ maxLength: 254, format: 'email' }),\n    phone: string({ nullable: true, maxLength: 40 }),\n    service: oneOf(SERVICES),\n    message: string({ minLength: 1, maxLength: 2000 }),\n    preferred_date: string({ nullable: true, format: 'date' }),\n    postcode: string({ nullable: true, maxLength: 16 }),\n    consent: constant(true),\n    page_url: string({ nullable: true, maxLength: 300, format: 'uri' }),\n  }),\n});\n\nconst request = $('Read request').first().json;\nif (request.parse_error) fail('', 'not valid JSON');\nelse event(request.event, '');\n\nreturn [{ json: { valid: details.length === 0, details, event: request.event } }];\n"
+        "jsCode": "// Mirrors contracts/inquiry.created.json; change both together. The Code node has no schema library.\n\n// The format checks follow ajv-formats (MIT licence, https://github.com/ajv-validator/ajv-formats),\n// which the tests use as the reference.\nconst UUID = /^(?:urn:uuid:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;\nconst EMAIL =\n  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;\nconst NOT_URI_FRAGMENT = /\\/|:/;\nconst URI = /^(?:[a-z][a-z0-9+\\-.]*:)(?:\\/?\\/(?:(?:[a-z0-9\\-._~!$&'()*+,;=:]|%[0-9a-f]{2})*@)?(?:\\[(?:(?:(?:(?:[0-9a-f]{1,4}:){6}|::(?:[0-9a-f]{1,4}:){5}|(?:[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){4}|(?:(?:[0-9a-f]{1,4}:){0,1}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){3}|(?:(?:[0-9a-f]{1,4}:){0,2}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){2}|(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?::[0-9a-f]{1,4}:|(?:(?:[0-9a-f]{1,4}:){0,4}[0-9a-f]{1,4})?::)(?:[0-9a-f]{1,4}:[0-9a-f]{1,4}|(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?))|(?:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})?::[0-9a-f]{1,4}|(?:(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::)|[Vv][0-9a-f]+\\.[a-z0-9\\-._~!$&'()*+,;=:]+)\\]|(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)|(?:[a-z0-9\\-._~!$&'()*+,;=]|%[0-9a-f]{2})*)(?::\\d*)?(?:\\/(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*|\\/(?:(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\\/(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)?|(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\\/(?:[a-z0-9\\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)(?:\\?(?:[a-z0-9\\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?(?:#(?:[a-z0-9\\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?$/i;\nconst DATE = /^(\\d\\d\\d\\d)-(\\d\\d)-(\\d\\d)$/;\nconst DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];\nconst TIME = /^(\\d\\d):(\\d\\d):(\\d\\d(?:\\.\\d+)?)(z|([+-])(\\d\\d)(?::?(\\d\\d))?)?$/i;\n\nconst isLeapYear = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);\n\nconst isDate = (text) => {\n  const matches = DATE.exec(text);\n  if (!matches) return false;\n  const [year, month, day] = [Number(matches[1]), Number(matches[2]), Number(matches[3])];\n  const last = month === 2 && isLeapYear(year) ? 29 : DAYS[month];\n  return month >= 1 && month <= 12 && day >= 1 && day <= last;\n};\n\n// A time zone is required.\nconst isTime = (text) => {\n  const matches = TIME.exec(text);\n  if (!matches || !matches[4]) return false;\n  const [hr, min, sec] = [Number(matches[1]), Number(matches[2]), Number(matches[3])];\n  const sign = matches[5] === '-' ? -1 : 1;\n  const zoneHr = Number(matches[6] || 0);\n  const zoneMin = Number(matches[7] || 0);\n  if (zoneHr > 23 || zoneMin > 59) return false;\n  if (hr <= 23 && min <= 59 && sec < 60) return true;\n  // Leap second: only at 23:59 UTC.\n  const utcMin = min - zoneMin * sign;\n  const utcHr = hr - zoneHr * sign - (utcMin < 0 ? 1 : 0);\n  return (utcHr === 23 || utcHr === -1) && (utcMin === 59 || utcMin === -1) && sec < 61;\n};\n\nconst FORMATS = {\n  uuid: (text) => UUID.test(text),\n  email: (text) => EMAIL.test(text),\n  uri: (text) => NOT_URI_FRAGMENT.test(text) && URI.test(text),\n  date: isDate,\n  'date-time': (text) => {\n    const parts = text.split(/t|\\s/i);\n    return parts.length === 2 && isDate(parts[0]) && isTime(parts[1]);\n  },\n};\n\nconst SERVICES = ['plumbing', 'electrical', 'cleaning', 'appliance-repair', 'other'];\n\nconst details = [];\nconst fail = (path, rule) => details.push(`${path || '$'}: ${rule}`);\nconst isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);\n\nconst constant = (expected) => (value, path) => {\n  if (value !== expected) fail(path, 'const');\n};\n\nconst oneOf = (allowed) => (value, path) => {\n  if (!allowed.includes(value)) fail(path, 'enum');\n};\n\nconst integer = (minimum) => (value, path) => {\n  if (!Number.isInteger(value)) fail(path, 'type');\n  else if (value < minimum) fail(path, 'minimum');\n};\n\nconst string =\n  ({ nullable = false, minLength = 0, maxLength = Infinity, format } = {}) =>\n  (value, path) => {\n    if (value === null && nullable) return;\n    if (typeof value !== 'string') return fail(path, 'type');\n    // Code points, as JSON Schema counts them, not UTF-16 units.\n    const length = [...value].length;\n    if (length < minLength) fail(path, 'minLength');\n    if (length > maxLength) return fail(path, 'maxLength');\n    // Skipped for over-long values: the email expression backtracks badly on huge input.\n    if (format && !FORMATS[format](value)) fail(path, 'format');\n  };\n\nconst object = (required, properties) => (value, path) => {\n  if (!isObject(value)) return fail(path, 'type');\n  const childPath = (key) => (path ? `${path}.${key}` : key);\n  // The key itself is not reported: it is submitted text.\n  if (Object.keys(value).some((key) => !Object.hasOwn(properties, key))) {\n    fail(path, 'additionalProperties');\n  }\n  for (const [key, check] of Object.entries(properties)) {\n    if (Object.hasOwn(value, key)) check(value[key], childPath(key));\n    else if (required.includes(key)) fail(childPath(key), 'required');\n  }\n};\n\nconst event = object(['id', 'type', 'version', 'occurred_at', 'source', 'data'], {\n  id: string({ format: 'uuid' }),\n  type: constant('inquiry.created'),\n  version: constant(1),\n  occurred_at: string({ format: 'date-time' }),\n  source: constant('website'),\n  data: object(['inquiry_id', 'name', 'email', 'service', 'message', 'consent'], {\n    inquiry_id: integer(1),\n    name: string({ minLength: 1, maxLength: 120 }),\n    email: string({ maxLength: 254, format: 'email' }),\n    phone: string({ nullable: true, maxLength: 40 }),\n    service: oneOf(SERVICES),\n    message: string({ minLength: 1, maxLength: 2000 }),\n    preferred_date: string({ nullable: true, format: 'date' }),\n    postcode: string({ nullable: true, maxLength: 16 }),\n    consent: constant(true),\n    page_url: string({ nullable: true, maxLength: 300, format: 'uri' }),\n  }),\n});\n\n// The signature has been accepted by now. The raw string comes with the input item: reading it\n// from an earlier node would send that node's run data to the task runner.\nlet submitted;\ntry {\n  submitted = JSON.parse($input.first().json.raw);\n  event(submitted, '');\n} catch (error) {\n  if (!(error instanceof SyntaxError)) throw error;\n  fail('', 'not valid JSON');\n}\n\n// The event leaves only when valid: a valid one is flat and small, anything else may be so deeply\n// nested that it cannot be passed on. The validator itself only descends where the contract does.\nconst valid = details.length === 0;\nreturn [{ json: { valid, details, ...(valid ? { event: submitted } : {}) } }];\n"
       },
       "position": [
-        1100,
+        1320,
         0
       ],
       "type": "n8n-nodes-base.code",
@@ -162,7 +180,7 @@
         "options": {}
       },
       "position": [
-        1320,
+        1540,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -179,7 +197,7 @@
         "responseBody": "={{ JSON.stringify({ error: 'invalid_payload', details: $json.details }) }}"
       },
       "position": [
-        1540,
+        1760,
         200
       ],
       "type": "n8n-nodes-base.respondToWebhook",
@@ -189,8 +207,9 @@
       "alwaysOutputData": true,
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000010",
       "name": "Seen before?",
+      "notes": "Catches sequential duplicates only: concurrent first deliveries of one id can both be accepted. To be replaced by a unique-key insert.",
       "parameters": {
-        "dedupeValue": "={{ $json.event.id }}",
+        "dedupeValue": "={{ $json.event.id.toLowerCase().replace(/^urn:uuid:/, '') }}",
         "logic": "removeItemsWithAlreadySeenKeyValues",
         "operation": "removeItemsSeenInPreviousExecutions",
         "options": {
@@ -198,7 +217,7 @@
         }
       },
       "position": [
-        1540,
+        1760,
         0
       ],
       "type": "n8n-nodes-base.removeDuplicates",
@@ -232,7 +251,7 @@
         "options": {}
       },
       "position": [
-        1760,
+        1980,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -249,7 +268,7 @@
         "responseBody": "={{ JSON.stringify({ status: 'duplicate', id: $('Validate').first().json.event.id }) }}"
       },
       "position": [
-        1980,
+        2200,
         200
       ],
       "type": "n8n-nodes-base.respondToWebhook",
@@ -266,7 +285,7 @@
         "responseBody": "={{ JSON.stringify({ status: 'accepted', id: $json.event.id }) }}"
       },
       "position": [
-        1980,
+        2200,
         0
       ],
       "type": "n8n-nodes-base.respondToWebhook",
@@ -280,6 +299,17 @@
           {
             "index": 0,
             "node": "Signature valid?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Keep headers and raw body": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Read request",
             "type": "main"
           }
         ]
@@ -388,7 +418,7 @@
         [
           {
             "index": 0,
-            "node": "Read request",
+            "node": "Keep headers and raw body",
             "type": "main"
           }
         ]

@@ -1,5 +1,5 @@
-// deploy/compose.yml runs n8n as compose.yml does. A setting added to the local stack has to reach
-// the deployment too, or be listed here with the reason why it differs.
+// deploy/compose.yml runs n8n as compose.yml does. A setting added to one of the two files has to
+// reach the other, or be listed here with the reason why it differs.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -55,6 +55,9 @@ const STACKS = [
       N8N_PROXY_HOPS: 'no proxy locally; Cloudflare and Traefik in the deployment',
       N8N_WEBHOOK_URL: 'the public address in the deployment',
     },
+    deployOnly: {
+      N8N_EDITOR_BASE_URL: 'the public address; the local editor is at the default one',
+    },
   },
   {
     local: 'runners',
@@ -62,6 +65,7 @@ const STACKS = [
     differences: {
       N8N_RUNNERS_TASK_BROKER_URI: 'the n8n service is called `automation` in the deployment',
     },
+    deployOnly: {},
   },
 ];
 
@@ -76,6 +80,12 @@ describe.each(STACKS)('$deploy in deploy/compose.yml', (stack) => {
     expect(shared.length).toBeGreaterThan(0);
     expect(Object.fromEntries(shared.map(([key]) => [key, theirs.get(key)]))).toEqual(
       Object.fromEntries(shared),
+    );
+  });
+
+  it('has no setting of its own beyond the listed ones', () => {
+    expect([...theirs.keys()].filter((key) => !ours.has(key))).toEqual(
+      Object.keys(stack.deployOnly),
     );
   });
 

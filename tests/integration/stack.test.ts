@@ -92,7 +92,10 @@ describe('n8n', { timeout: 90_000 }, () => {
   it('does not serve the editor page on the bare webhook path', async () => {
     const response = await fetch(`${n8nUrl}/webhook/`, { redirect: 'manual' });
     expect(response.status).toBe(404);
-    expect(response.headers.get('content-type') ?? '').not.toContain('text/html');
+    // n8n's own 404 here is a small HTML error page, so the content type says nothing.
+    const body = await response.text();
+    expect(body).not.toContain('__n8nSettings');
+    expect(body).not.toContain('n8n.io - Workflow Automation');
   });
 
   it('answers the health webhook', async () => {

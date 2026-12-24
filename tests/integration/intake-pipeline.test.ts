@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, inject, it } from 'vitest';
 import { intakeRuns, renameTable, type IntakeRun } from '../helpers/app-db.ts';
 import {
   activeExecutions,
+  deleteCredential,
   executionError,
   INTAKE_WORKFLOW_ID,
   latestExecution,
@@ -16,7 +17,7 @@ import {
 import { mockRequests, postInquiry, resetMock, type MockRequest } from '../helpers/intake.ts';
 import { validator } from '../helpers/schema.ts';
 import { sign } from '../helpers/signing.ts';
-import { ROOT } from './env.ts';
+import { ROOT, runScript, SCRIPT_TIMEOUT_MS, succeeded } from './env.ts';
 
 interface Inquiry {
   inquiry_id: number;
@@ -817,6 +818,8 @@ describe('the run log', () => {
   const allOk = { contact_ok: true, deal_ok: true, slack_ok: true, forward_ok: true };
 
   it('has one row for a run, with masked values only', async () => {
+    const delayMs = 1500;
+    await program({ service: 'slack', path: SLACK, delayMs });
     const started = Date.now();
     const run = await triage();
     const elapsed = Date.now() - started;
@@ -834,7 +837,7 @@ describe('the run log', () => {
       failed_steps: '',
       result: 'ok',
     });
-    expect(row.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(row.duration_ms).toBeGreaterThanOrEqual(delayMs);
     expect(row.duration_ms).toBeLessThan(elapsed);
 
     const { data } = run.event;
@@ -906,6 +909,28 @@ describe('the run log', () => {
     });
   });
 
+  it.each<[string, string, string]>([
+    ['two names joined by a comma', 'Reyes,Dana Maria', '[hidden]'],
+    ['two names joined by an underscore', 'Dana_Reyes jr', '[hidden]'],
+    ['two names joined by an invisible character', 'Dana\u200bReyes Q', '[hidden]'],
+    ['two names joined by an invisible letter', 'Dana\u3164Reyes', '[hidden]'],
+    ['an address without its sign', 'dana(at)example.com now', '[hidden]'],
+    ['a NUL character', 'Dana\u0000 Reyes', '[hidden]'],
+    ['a first word of 31 letters', `${'a'.repeat(31)} Reyes`, '[hidden]'],
+    ['an accent', 'Jos\u00e9 Alvarez', 'Jos\u00e9 A.'],
+    ['a combining accent', 'Jose\u0301 Alvarez', 'Jose\u0301 A.'],
+    ['an apostrophe', "O'Neil Brady", "O'Neil B."],
+    ['a hyphen', 'Anne-Marie Dupont', 'Anne-Marie D.'],
+    ['a last word that starts with no letter', 'Dana (work)', 'Dana'],
+  ])('and the alert and the deal show a name with %s alike', async (_name, name, shown) => {
+    const run = await triage(inquiry('valid-plumbing', { name }));
+
+    expect(run.failure).toBeUndefined();
+    expect(fields(run)[0]).toBe(`Name: ${shown}`);
+    expect(dealName(run)).toBe(`Plumbing: ${shown} (inquiry 101)`);
+    expect((await onlyRun(run.event)).masked_name).toBe(shown);
+  });
+
   describe('when it cannot be written', () => {
     const withoutTheTable = async (test: () => Promise<void>): Promise<void> => {
       await renameTable('intake_runs', 'intake_runs_away');
@@ -930,6 +955,37 @@ describe('the run log', () => {
         expect(run.failure).toBe(failureOf('run_log'));
       });
     });
+
+    // The other way to fail: before the query, where the node passes its input on as if it had
+    // worked. The credential is taken away while the pipeline waits for the operations app.
+    it(
+      'fails the execution also when the node cannot start its query',
+      { timeout: SCRIPT_TIMEOUT_MS + 60_000 },
+      async () => {
+        await program({ service: 'ops-app', path: OPS_APP, delayMs: 4000 });
+        const before = Number((await latestExecution(INTAKE_WORKFLOW_ID))?.id ?? 0);
+        const event = inquiry('valid-plumbing');
+        expect((await postInquiry(event, { keepId: true })).status).toBe(202);
+        try {
+          await deleteCredential('fixwellCredAppDb01');
+          const requests = await mockRequests();
+
+          expect(requests.map((request) => request.path)).toEqual([
+            CLAUDE,
+            CONTACTS,
+            DEALS,
+            SLACK,
+            OPS_APP,
+          ]);
+          const latest = await latestExecution(INTAKE_WORKFLOW_ID);
+          expect(Number(latest?.id)).toBeGreaterThan(before);
+          expect(await executionError(latest?.id ?? '')).toBe(failureOf('run_log'));
+        } finally {
+          succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));
+        }
+        expect(await intakeRuns(refOf(event.id))).toEqual([]);
+      },
+    );
 
     it('is named after the other failed steps', async () => {
       await failing('slack', SLACK);

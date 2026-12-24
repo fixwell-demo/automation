@@ -3,11 +3,11 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
-import { processedCount, processedEvent, renameTable } from '../helpers/app-db.ts';
+import { lockTable, processedCount, processedEvent, renameTable } from '../helpers/app-db.ts';
 import {
+  deleteCredential,
   INTAKE_WORKFLOW_ID,
   latestExecution,
-  ownerSession,
   waitForIdle,
 } from '../helpers/executions.ts';
 import {
@@ -348,6 +348,30 @@ describe('the duplicate check', () => {
     expectAccepted(await postInquiry(event, { keepId: true }), event.id);
   });
 
+  // An insert that waited for longer than the caller could would commit unseen, and the retry
+  // would be answered as a duplicate.
+  it('gives up on a locked table, and accepts the retry', async () => {
+    const event = plumbing();
+    // Longer than both timeouts of the application role.
+    const release = await lockTable('processed_events', 12);
+    try {
+      const started = Date.now();
+      const answer = await postInquiry(event, { keepId: true });
+      const took = Date.now() - started;
+
+      expect(answer.text).toBe(UNAVAILABLE);
+      expect(answer.status).toBe(503);
+      // The lock timeout is 5 s; the rest is room for a busy machine. Below the statement
+      // timeout (10 s), so it is the former that answered.
+      expect(took).toBeLessThan(9_000);
+      expect(await mockRequests()).toEqual([]);
+    } finally {
+      await release();
+    }
+
+    expectAccepted(await postInquiry(event, { keepId: true }), event.id);
+  });
+
   // The node fails before its query and then passes its input on: that must not read as
   // "seen before", or the sender would not try again.
   it(
@@ -355,12 +379,7 @@ describe('the duplicate check', () => {
     { timeout: SCRIPT_TIMEOUT_MS + 60_000 },
     async () => {
       const event = plumbing();
-      const response = await fetch(
-        `${inject('stack').n8nUrl}/rest/credentials/fixwellCredAppDb01`,
-        { method: 'DELETE', headers: { cookie: await ownerSession() } },
-      );
-      await response.body?.cancel();
-      expect(response.status).toBe(200);
+      await deleteCredential('fixwellCredAppDb01');
       try {
         await expectUnavailable(event);
       } finally {

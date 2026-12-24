@@ -110,3 +110,15 @@ export async function executionError(id: string): Promise<string> {
   if (typeof message !== 'string') throw new Error(`execution ${id} has no error message`);
   return message;
 }
+
+/** Leaves every node that uses the credential to fail before it does anything. */
+export async function deleteCredential(id: string): Promise<void> {
+  const response = await fetch(`${inject('stack').n8nUrl}/rest/credentials/${id}`, {
+    method: 'DELETE',
+    headers: { cookie: await ownerSession() },
+  });
+  await response.body?.cancel();
+  if (response.status !== 200) {
+    throw new Error(`delete of ${id}: status ${String(response.status)}`);
+  }
+}

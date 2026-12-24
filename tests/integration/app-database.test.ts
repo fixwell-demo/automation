@@ -123,7 +123,10 @@ describe('application database', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
 
     expect(result).toMatchObject({ code: 0, stdout: 'up to date\n' });
     expect(await lines(ledger)).toEqual(before);
-    expect(before.map((line) => line.split('|')[0])).toEqual(['001_application_tables.sql']);
+    expect(before.map((line) => line.split('|')[0])).toEqual([
+      '001_application_tables.sql',
+      '002_app_role_timeouts.sql',
+    ]);
   });
 
   it('is reset to exactly the fixture rows, and again', async () => {

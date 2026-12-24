@@ -1,4 +1,5 @@
 // Reads and alters the application database of the test stack, over psql in the postgres container.
+import { setTimeout as sleep } from 'node:timers/promises';
 import { inject } from 'vitest';
 
 import { CLI_TIMEOUT_MS, compose, succeeded } from '../integration/env.ts';
@@ -72,6 +73,43 @@ export async function processedEvent(id: string): Promise<ProcessedEvent | undef
 
 export async function processedCount(): Promise<number> {
   return Number(await psql('fixwell_app', 'SELECT count(*) FROM processed_events'));
+}
+
+const LOCK_POLL_MS = 100;
+const LOCK_TIMEOUT_MS = 10_000;
+
+/**
+ * Locks a table against everything from a superuser session, for `seconds` at the most. Resolves
+ * once the lock is held, with what ends the session and so releases it.
+ */
+export async function lockTable(table: string, seconds: number): Promise<() => Promise<void>> {
+  const name = checked(table, TABLE_NAME);
+  // The session ends by itself after the sleep, which rolls the transaction back.
+  const session = psql(
+    'postgres',
+    `BEGIN; LOCK TABLE ${name} IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(${String(seconds)})`,
+  );
+  // Ending it early makes psql fail; the failure is expected and handled by the caller of release.
+  const ended = session.then(
+    () => undefined,
+    () => undefined,
+  );
+  const holders = `FROM pg_locks WHERE relation = '${name}'::regclass
+    AND mode = 'AccessExclusiveLock' AND granted`;
+  const release = async (): Promise<void> => {
+    await psql('postgres', `SELECT pg_terminate_backend(pid) ${holders}`);
+    await ended;
+  };
+
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  while ((await psql('postgres', `SELECT count(*) ${holders}`)) === '0') {
+    if (Date.now() >= deadline) {
+      await release();
+      throw new Error(`no lock on ${name} after ${String(LOCK_TIMEOUT_MS)} ms`);
+    }
+    await sleep(LOCK_POLL_MS);
+  }
+  return release;
 }
 
 /** As the superuser. Used to take a table away from the workflow, and to put it back. */

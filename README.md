@@ -31,8 +31,10 @@ each part.
 | Sending domain with SPF, DKIM and DMARC                        | planned             |
 | Error workflow, retries and a tested failure path              | planned             |
 
-Nothing is deployed yet. `showcase.yml` lists each feature and, once it is live, its
-address, how to try it, and where its source and tests are.
+Deployment to `flows.fixwelldemo.com` is automated from `main`
+([docs/deployment.md](docs/deployment.md)). `showcase.yml` lists each feature and marks it
+`live` once it has been checked there, with its address, how to try it, and where its source
+and tests are.
 
 ## Running it locally
 

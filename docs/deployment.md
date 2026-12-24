@@ -15,13 +15,28 @@ The server side and the rules a project has to follow are described in the
 | `db-init`    | runs at every start and exits: creates the `n8n` role and database      |
 | `runners`    | runs the code of Code nodes                                             |
 
-Only production webhooks are public, under `https://flows.fixwelldemo.com/webhook/`, limited
-per visitor to 5 requests a second with bursts of 20. The editor, `/rest`, `/api`,
-`/webhook-test/` and `/form` are not routed.
+Only paths under `https://flows.fixwelldemo.com/webhook/` are routed to n8n, limited per
+visitor to 5 requests a second with bursts of 20. The editor, `/rest`, `/api`, `/webhook-test/`
+and `/form` are not routed. The bare `/webhook/` path matches no webhook;
+`N8N_ADDITIONAL_NON_UI_ROUTES` makes n8n answer it with 404 where it would otherwise serve the
+editor page.
+
+The proxy's network is shared with other projects on the server, so their containers can reach
+n8n's port and the task broker port directly. Both require a login or a token, apart from the
+webhooks, the health check and whatever else n8n serves without one.
 
 At every start the `automation` container imports the workflows in its image and publishes them,
 and only then starts n8n. A workflow edited in the deployed editor is overwritten at the next
 start.
+
+Removing a workflow file from the repository does not retire the workflow in production: the
+import only adds and publishes. Unpublish or archive it in the editor as well.
+
+## Images
+
+The n8n, runners and Postgres images are pinned by digest in `compose.yml`,
+`deploy/compose.yml` and `deploy/Dockerfile`. A bump has to change all the places that name the
+image together; `tests/unit/image-pins.test.ts` fails otherwise.
 
 ## How a deploy happens
 
@@ -29,7 +44,8 @@ A push to `main` runs CI. When all test jobs pass:
 
 1. CI builds the image and pushes it to `ghcr.io/fixwell-demo/automation`, tagged with the
    commit SHA. The package has to be public, so that the server can pull it without
-   credentials.
+   credentials. The first push may create it as private: the deploy then fails at the pull
+   step until the package is made public.
 2. The deploy job hands `deploy/compose.yml` to the server.
 3. The server checks the file against its policy, pulls the images, starts the services and
    waits for their health checks. If they do not become healthy, it puts the previous version
@@ -53,9 +69,15 @@ deploy.
 `npm run owner:hash` prints the whole `N8N_INSTANCE_OWNER_PASSWORD_HASH=` line. Copy it with its
 single quotes: the hash contains `$`, which Compose would otherwise substitute.
 
-`POSTGRES_PASSWORD` is applied only when the database volume is first created, so changing it
-later makes the deploy fail. A changed `DB_POSTGRESDB_PASSWORD` is applied at the next deploy.
-Keep `N8N_ENCRYPTION_KEY` unchanged: stored credentials cannot be read with another key.
+A changed `DB_POSTGRESDB_PASSWORD` is applied at the next deploy. `N8N_ENCRYPTION_KEY` and
+`POSTGRES_PASSWORD` must be settled before the first deploy, because even a failed first deploy
+keeps its volumes:
+
+- `POSTGRES_PASSWORD` is applied only when the database volume is first created. Changing it
+  later makes the deploy fail.
+- `N8N_ENCRYPTION_KEY` is also stored in the `n8n-data` volume. With a different key n8n
+  refuses to start and the deploy fails, and credentials stored under the old key cannot be
+  read.
 
 ## Testing the deployment locally
 

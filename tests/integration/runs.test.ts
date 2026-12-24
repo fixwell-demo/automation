@@ -103,7 +103,7 @@ describe('the demo rows', () => {
   ])('are served for %s in its own words', async (skill, input, output) => {
     const runs = await runsOf(skill);
 
-    expect(runs).toHaveLength(skill === ERRORS ? 1 : 6);
+    expect(runs).toHaveLength(skill === ERRORS ? 2 : 6);
     expect(runs.find((run) => run.input === input)?.output).toBe(output);
   });
 

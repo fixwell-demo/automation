@@ -493,7 +493,7 @@ describe('reset', () => {
   });
 
   // The committed demo data: what a visitor of the run log sees after a reset.
-  it('has six masked runs covering the trades, results and sources, and one failure', () => {
+  it('has six masked runs covering the trades, results and sources, and two failures', () => {
     const read = (name: string): Record<string, string>[] =>
       JSON.parse(readFileSync(join(ROOT, 'db/fixtures', name), 'utf8')) as Record<string, string>[];
     const runs = read('intake_runs.json');
@@ -510,7 +510,7 @@ describe('reset', () => {
       expect(run['masked_name']).toMatch(/^[A-Z][a-z]+ [A-Z]\.$/);
       expect(run['masked_email']).toMatch(/^[a-z]\*\*\*@example\.com$/);
     }
-    expect(read('workflow_failures.json')).toHaveLength(1);
+    expect(read('workflow_failures.json')).toHaveLength(2);
   });
 
   // The rows are public in the run log: they show only what the intake workflow can write.
@@ -538,17 +538,27 @@ describe('reset', () => {
       expect(run['slack_ok']).toBe(!steps.includes('slack'));
       expect(run['forward_ok']).toBe(!steps.includes('ops_app'));
       expect(run['result']).toBe(steps.length === 0 ? 'ok' : 'error');
+      // "Read classification" never gives a fallback another urgency.
+      if (run['classification_source'] === 'fallback') expect(run['urgency']).toBe('routine');
     }
 
-    const [failure] = read('workflow_failures.json');
-    expect(failure).toMatchObject({
-      workflow_name: 'Inquiry intake',
-      last_node: 'Stop with failures',
-      message: 'intake completed with failures: ops_app',
-    });
-    expect(runs.find((run) => run['minutes_ago'] === failure?.['minutes_ago'])).toMatchObject({
-      failed_steps: 'ops_app',
-      forward_ok: false,
-    });
+    // A run that failed ends in "Stop with failures", which the error workflow records: one row for
+    // each, at the time of its run, and no other.
+    const failures = read('workflow_failures.json');
+    const expected = runs
+      .filter((run) => run['result'] === 'error')
+      .map((run) => ({
+        minutes_ago: run['minutes_ago'],
+        workflow_name: 'Inquiry intake',
+        last_node: 'Stop with failures',
+        message: `intake completed with failures: ${String(run['failed_steps']).split(',').join(', ')}`,
+      }));
+    expect(
+      failures.map(({ execution_id, ...row }) => {
+        expect(execution_id).toMatch(/^[0-9]+$/);
+        return row;
+      }),
+    ).toEqual(expected);
+    expect(new Set(failures.map((row) => row['execution_id'])).size).toBe(failures.length);
   });
 });

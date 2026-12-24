@@ -51,7 +51,7 @@
     "minutes_ago": 180,
     "event_ref": "e5d2460b",
     "service_type": "appliance-repair",
-    "urgency": "soon",
+    "urgency": "routine",
     "classification_source": "fallback",
     "masked_name": "Owen B.",
     "masked_email": "o***@example.com",

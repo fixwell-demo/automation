@@ -5,5 +5,12 @@
     "execution_id": "1042",
     "last_node": "Stop with failures",
     "message": "intake completed with failures: ops_app"
+  },
+  {
+    "minutes_ago": 320,
+    "workflow_name": "Inquiry intake",
+    "execution_id": "1037",
+    "last_node": "Stop with failures",
+    "message": "intake completed with failures: hubspot_deal"
   }
 ]

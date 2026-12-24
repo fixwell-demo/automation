@@ -52,7 +52,7 @@ the editor are saved as well.
 
 `scripts/n8n/reset.cjs` puts the application database back to its demo data. In one transaction it
 empties `processed_events`, `intake_runs` and `workflow_failures`, restarts their row numbers, and
-inserts the rows of [`db/fixtures/`](../db/fixtures): six runs and one failure, dated relative to
+inserts the rows of [`db/fixtures/`](../db/fixtures): six runs and two failures, dated relative to
 the moment of the reset. `processed_events` stays empty, so an event sent before the reset is
 accepted again.
 

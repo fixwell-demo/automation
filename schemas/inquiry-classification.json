@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "service_type": {
+      "type": "string",
+      "enum": ["plumbing", "electrical", "cleaning", "appliance-repair", "other"]
+    },
+    "urgency": { "type": "string", "enum": ["emergency", "soon", "routine"] },
+    "summary": { "type": "string" }
+  },
+  "required": ["service_type", "urgency", "summary"],
+  "additionalProperties": false
+}

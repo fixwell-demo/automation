@@ -37,6 +37,8 @@ import only adds and publishes. Unpublish or archive it in the editor as well.
 The n8n, runners and Postgres images are pinned by digest in `compose.yml`,
 `deploy/compose.yml` and `deploy/Dockerfile`. A bump has to change all the places that name the
 image together; `tests/unit/image-pins.test.ts` fails otherwise.
+Dependabot opens one pull request per file, so each of them fails that test on its own:
+combine them into one branch by hand before merging.
 
 ## How a deploy happens
 

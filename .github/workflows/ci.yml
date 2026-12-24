@@ -202,10 +202,9 @@ jobs:
             echo "$path: $status"
             [ "$status" = 404 ]
           done
-          # Routed to n8n, which must not answer the bare path with the editor page.
-          page=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{content_type}' \
+          # Routed to n8n, which must answer the bare path with its own 404, not the
+          # editor page and not an error page from in front of it.
+          status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
             https://flows.fixwelldemo.com/webhook/)
-          echo "/webhook/: $page"
-          case $page in
-            '200 text/html'*) exit 1 ;;
-          esac
+          echo "/webhook/: $status"
+          [ "$status" = 404 ]

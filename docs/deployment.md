@@ -44,7 +44,11 @@ webhooks, the health check and whatever else n8n serves without one.
 
 At every start the `automation` container (`deploy/start.sh`) applies the
 [database migrations](runs-and-errors.md#migrations), creates the n8n credentials from its
-environment, imports the workflows in its image and publishes them, and only then starts n8n. A
+environment, imports the workflows in its image and publishes them, and only then starts n8n.
+Without a [mailbox](mailbox-intake.md#configuration) the mailbox intake is imported but not
+published, and the start prints `not published: Mailbox intake (no mailbox configured)`. The
+workflows are published in file-name order, because n8n refuses to publish a workflow that calls
+an unpublished one: `inquiry-intake.json` comes before `mailbox-intake.json`. A
 workflow edited in the deployed editor is overwritten at the next start. The same holds for the six
 credentials, which are rebuilt from `.env` at every start: the inbound and the outbound signing
 secret, the Claude API key, the HubSpot token, the Slack token and the application database login.
@@ -55,7 +59,8 @@ creates its data key only when the server starts. n8n reads both formats. The im
 are therefore not covered by n8n's key rotation, and are replaced from `.env` at each start anyway.
 
 A seventh, for the inbound mailbox, is made only when the mailbox variables are set
-([below](#variables-on-the-server)).
+([below](#variables-on-the-server)). One made earlier stays in n8n when the variables are removed:
+delete it in the editor.
 
 Removing a workflow file from the repository does not retire the workflow in production: the
 import only adds and publishes. Unpublish or archive it in the editor as well.
@@ -66,6 +71,9 @@ Real: the webhook, the signature check, validation, masking, redaction, the retr
 failure handling.
 
 Real too: the application database, the error workflow, the run log and the reset.
+
+Not connected: no mailbox. The [mailbox intake](mailbox-intake.md) is in the image and is not
+published.
 
 Mocked: the Claude API, HubSpot, Slack and the operations app are answered by the bundled mock
 server (`egress`) on the project's private network, with fixed answers. No real account is
@@ -171,8 +179,10 @@ keeps its volumes:
 The mailbox variables are not among them. `IMAP_HOST`, `IMAP_USER` and `IMAP_PASSWORD` are
 optional as a group, with `IMAP_PORT` (default `993`) and `IMAP_SECURE` (default `true`). With
 none of the three set, no mailbox credential is made. With only some of them set, or with a port
-or a flag that cannot be read, `automation` does not start. No workflow reads a mailbox yet, and
-the deployment has no mail server of its own.
+or a flag that cannot be read, `automation` does not start. With the three set, the
+[mailbox intake](mailbox-intake.md) is published, to read that mailbox. The deployment has no
+mail server of its own, and a real one has
+[not been tried](mailbox-intake.md#in-the-deployment).
 
 ## Testing the deployment locally
 
@@ -185,9 +195,11 @@ It needs Docker with Compose. It builds the image and starts `deploy/compose.yml
 secrets and a network of its own. It waits for the three webhooks, sends a signed inquiry and checks
 that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
 requests for it. It checks that the run log lists the run of that inquiry, serves the failures and
-refuses an unknown skill. It then changes the three application tables, checks that `up` did not
-start `reset`, runs `docker compose run --rm -T reset` and checks that the tables and the run log
-hold the demo rows again. It also checks that each database role is refused by the other database,
+refuses an unknown skill. It runs without a mailbox, and has no check of its own on whether the
+mailbox intake is present or published. It then changes the three application tables, checks that
+`up` did not start `reset`, runs `docker compose run --rm -T reset` and checks that the tables and the run log
+hold the demo rows again, the two email runs also on their own under `inbound-email-imap`. It
+also checks that each database role is refused by the other database,
 that the `n8n` role is not a superuser, the container users, that no port is published and that
 `egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n, sends
 a second signed inquiry, checks the mock server and the run log for it, and removes everything
@@ -239,3 +251,7 @@ The reset does not clear:
   (`Inquiry intake`) too. The run log then keeps answering from data that is no longer reset,
   because the older version has no `reset` service. A left-over intake accepts inquiries and then
   fails, because the `egress` service is gone. Unpublish these workflows by hand in the editor.
+- A rollback to an image without the mailbox intake leaves that workflow as it is in the
+  database. In the deployment today it is not published, and stays so. Had a mailbox been
+  configured, it would stay published and keep marking mail read, while the older inquiry intake
+  has no trigger for its calls, so those mails would be lost. Unpublish it in the editor.

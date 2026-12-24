@@ -27,7 +27,7 @@ each part.
 | HubSpot contacts and deals created from inquiries              | built, runs locally against mocks                                                                |
 | Slack alerts with action buttons                               | alert with buttons built, runs locally against mocks; handling the Acknowledge action is planned |
 | Google Sheets and Gmail steps                                  | planned                                                                                          |
-| Inbound email processed over IMAP                              | planned                                                                                          |
+| Inbound email processed over IMAP                              | built, runs locally against a local mail server and mocks                                        |
 | Sending domain with SPF, DKIM and DMARC                        | planned                                                                                          |
 | Error workflow, retries and a tested failure path              | built, runs locally against mocks                                                                |
 | Public run log with masked values                              | built, runs locally                                                                              |
@@ -45,11 +45,18 @@ writes a HubSpot contact and deal, posts a Slack alert and forwards the result t
 operations app. Locally, the mock server answers for all of these services.
 [How it works, what each service receives and how to try it](docs/inquiry-intake.md).
 
+## Inbound email
+
+A second workflow reads a mailbox over IMAP and hands each inquiry to the same pipeline, without
+the forward to the operations app. Locally a mail server in the stack stands in for the mailbox.
+The deployment has none.
+[What is taken from a mail, what is skipped and the limits](docs/mailbox-intake.md).
+
 ## Run log and errors
 
 Inquiries that get through the pipeline are recorded with masked values. Failed executions of the
-intake and the run log are recorded and announced to Slack (the mock server locally), within stated
-limits. A public read-only endpoint serves both lists.
+intake, the mailbox intake and the run log are recorded and announced to Slack (the mock server
+locally), within stated limits. A public read-only endpoint serves both lists.
 [What is stored, the error workflow, the run log and the reset](docs/runs-and-errors.md).
 
 ## Running it locally
@@ -156,7 +163,8 @@ It runs three layers in order:
 - Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint including its
   command line, the event contracts and the table of inquiry cases (with a test that the cases
   notice every rule of the contract), the signing helper, the builder of test mail, the credential
-  builder, the migration runner, the reset, the Code nodes of the error workflow and the run log,
+  builder, the migration runner, the reset, the Code nodes of the intake, the mailbox intake, the
+  error workflow and the run log, the workflow wiring,
   the deployment files, the failure paths of the import scripts against a stub `docker`, and the
   masking of secrets in test output. They do not need Docker.
 - Integration tests (`npm run test:integration`): start the real stack with generated secrets. They
@@ -164,7 +172,8 @@ It runs three layers in order:
   the imported and published webhook, request recording by the mock server, delivery to the local
   mail server, a database role without superuser rights, non-root containers, loopback-only ports,
   the imported credentials, the outbound address rules, the export round trip, the application database, the error workflow and the run
-  log. The gate and pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed
+  log, and the [mailbox intake](docs/mailbox-intake.md#tests), including an outage of the mail
+  server. The gate and pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed
   events and check the answers and what the mock server received.
 
 The integration run needs Docker and takes a few minutes once the images are downloaded.
@@ -199,8 +208,9 @@ import only adds and publishes. Unpublish or archive it in the editor as well.
 npm run workflows:import
 ```
 
-The import, also run by `npm run up`, imports every file and publishes it. It fails if any
-workflow does not become active. Export your editor changes before you run it.
+The import, also run by `npm run up`, imports every file and publishes it, in file-name order.
+Without a configured mailbox the mailbox intake is imported but not published. The import fails if
+a workflow it publishes does not become active. Export your editor changes before you run it.
 
 Credentials are never exported and are not stored in the repository.
 `npm run lint:workflows` rejects files with embedded credentials, known token formats,

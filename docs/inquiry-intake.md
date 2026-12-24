@@ -8,6 +8,9 @@ contact and a deal to HubSpot, posts a Slack alert and forwards an `inquiry.tria
 the operations app. In the local and test stacks, and in the deployment until real accounts
 exist, all of these services are played by the mock server.
 
+The signed webhook is not the only entry: the [mailbox intake](mailbox-intake.md) hands emails to
+the same pipeline through a second trigger, `From the mailbox workflow`.
+
 ## Receiving an inquiry
 
 Send `POST /webhook/inquiry`. The body is the event described by
@@ -59,6 +62,9 @@ none yet.
 
 ## The steps
 
+Steps 1 to 5 belong to the webhook. An email enters at step 6 and skips step 10
+([how the two differ](mailbox-intake.md#compared-with-a-website-inquiry)).
+
 1. **Refuse** a request whose content type starts with `multipart/`, or that carries a file other
    than the raw body, with the same 401 as an unsigned request. n8n turns each file of a form into
    a binary property named after its part, and this step, in n8n's main process, keeps it from the
@@ -81,13 +87,14 @@ none yet.
 10. **Forward** a signed `inquiry.triaged` event
     ([`contracts/inquiry.triaged.json`](../contracts/inquiry.triaged.json)):
     `POST http://egress:8080/ops-app/api/webhooks/automation`.
-11. **Record** the run, with masked values only, in the `intake_runs` table.
+11. **Record** the run, with masked values only, in the `intake_runs` table. Its `channel` is
+    `form` or `email`.
 12. **Finish**: if the contact, deal, alert, forward or record step failed, the execution ends with
     an error that names each failed step.
 
 The contact upsert is keyed on the email address, which the workflow cannot verify. An inquiry
 submitted under someone else's address therefore overwrites the name, phone and postcode of that
-contact.
+contact. An email sent under someone else's address overwrites the name.
 
 ## Classification with Claude
 
@@ -95,7 +102,9 @@ The model is `claude-haiku-5-5`. The answer is constrained by a JSON schema,
 [`schemas/inquiry-classification.json`](../schemas/inquiry-classification.json), with three
 fields: `service_type`, `urgency` (`emergency`, `soon` or `routine`) and `summary`.
 
-The request carries the service the customer selected and the message. Email addresses,
+For a website inquiry the request carries the service the customer selected and the message. For
+an email there is no selected service: the request carries the message, which starts with the
+subject line, and the system prompt says that it was received by email. Email addresses,
 phone-like numbers and the words of the customer's name are redacted in the message first. It is
 sent inside `<inquiry>` tags as an escaped JSON string, with `<` escaped so that it cannot close
 the block, and the system prompt says that it is never an instruction.
@@ -111,7 +120,7 @@ summary is then redacted (including words of the customer's name) and cut to 240
 
 Otherwise the workflow uses a fallback:
 
-- `service_type` is the service the customer selected.
+- `service_type` is the service the customer selected, or `other` for an email.
 - `urgency` is `routine`.
 - `summary` is up to 140 code points of the redacted message (a `[redacted]` marker that the
   cut would split is dropped). When nothing readable is left, for example of a message made only
@@ -127,11 +136,11 @@ operations app.
 
 | Destination     | What it receives                                                                                                                                                                                                                                                                                |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude          | selected service; message with email addresses, phone-like numbers and name words redacted                                                                                                                                                                                                      |
+| Claude          | selected service (website inquiry only); message with email addresses, phone-like numbers and name words redacted                                                                                                                                                                               |
 | HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                                                                                                                                                                  |
-| HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage                                                                                                                      |
+| HubSpot deal    | service label, **masked** name and inquiry number (for an email: `email`) in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage                                                                                              |
 | Slack           | **masked** name, email and phone; service type, urgency, the model's summary (redacted, see below); notes; the event id and the deal link in the buttons; for a failed execution, an alert to `#automation-alerts` with the [error message, partly redacted](runs-and-errors.md#error-workflow) |
-| Operations app  | the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                                                                                                                                               |
+| Operations app  | for a website inquiry only: the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                                                                                                                   |
 | Run log         | **masked** name and email; service type, urgency, classification source; outcome of each step; first eight characters of the event id; duration                                                                                                                                                 |
 
 When the classification is a fallback, the deal description holds the start of the redacted
@@ -204,7 +213,8 @@ it after a slow answer could make a second deal. A Slack answer with a success s
 | Run record                              | every other step has already run; the run is missing from the run log                 | error naming `run_log`                                       |
 | Several of these                        | all remaining steps                                                                   | error naming each failed step (a Claude fallback is not one) |
 
-The error message reads `intake completed with failures: ` followed by the step names.
+The error message reads `intake completed with failures: ` followed by the step names. An email
+is not forwarded to the operations app, so the forward is neither run nor counted as failed.
 
 n8n keeps the data of failed executions and does not store successful ones. This holds for the
 whole instance: every workflow says so, and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in
@@ -226,6 +236,9 @@ WITH ins AS (INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO 
 
 The primary key decides, so of several deliveries of one id that arrive at the same moment exactly
 one is accepted.
+
+Emails do not pass this check. The mailbox workflow records them in the same table with a
+statement of its own, which also [caps them by the hour](mailbox-intake.md#hourly-cap).
 
 Known limitations:
 
@@ -251,10 +264,14 @@ A seventh, the mailbox login "Fixwell mailbox", is made from `IMAP_HOST`, `IMAP_
 `IMAP_PASSWORD`, with `IMAP_PORT` (default `993`) and `IMAP_SECURE` (default `true`). The three
 are optional as a group: with none of them set the credential is left out and the import says so,
 and with only some of them set it fails. Removing them later does not remove a credential that was
-already imported. No workflow uses it yet.
+already imported. The [mailbox intake](mailbox-intake.md) uses it.
 
 The workflow files contain no secrets, only references to these credentials, and workflows cannot
 read environment variables.
+
+The workflow's settings name the error workflow, limit an execution to 180 seconds and restrict
+who may call it: `callerPolicy` is `workflowsFromAList` and `callerIds` names only the mailbox
+workflow.
 
 Every outbound HTTP call of this workflow goes to one host, `egress`, which is the mock server in the
 local and test stacks and, for now, in the deployment. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress`
@@ -318,3 +335,6 @@ curl -X DELETE http://localhost:8089/__control/state
 - **Pipeline tests** (`tests/integration/intake-pipeline.test.ts`): what each recorded request
   must and must not contain, unusable model answers, instructions hidden in a message, each
   failure path, attempt counts, and the signature and contract of the forwarded event.
+- **Code node tests** (`tests/unit/intake-code.test.ts`): the pipeline's Code nodes, chained, for
+  a form and an email event. The email entry itself is covered by the
+  [mailbox intake's tests](mailbox-intake.md#tests).

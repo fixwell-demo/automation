@@ -46,8 +46,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/mailbox-intake.json
+    tests: tests/integration/mailbox-intake.test.ts
     runs:
   - skill: email-deliverability
     title: Sending domain with SPF, DKIM and DMARC

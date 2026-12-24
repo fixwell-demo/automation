@@ -6,16 +6,17 @@ other's database.
 
 ## What is stored
 
-| Table               | Written by                     | What a row holds                                                                                                                                                                                                                                                                            |
-| ------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `processed_events`  | inquiry intake, before the 202 | the id of an accepted event, in lower case and without a `urn:uuid:` prefix, and when it was first seen                                                                                                                                                                                     |
-| `intake_runs`       | inquiry intake, at the end     | time; first eight characters of the event id; service type, urgency and classification source; masked name and masked email; whether the contact, deal, alert and forward steps succeeded (`deal_ok` is empty when no deal was attempted); the failed step names; duration; `ok` or `error` |
-| `workflow_failures` | error workflow                 | time, workflow name, execution id, last node and error message                                                                                                                                                                                                                              |
+| Table               | Written by                                                                   | What a row holds                                                                                                                                                                                                                                                                                                                  |
+| ------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `processed_events`  | inquiry intake, before the 202; mailbox intake, before it calls the pipeline | the id of an accepted event, in lower case and without a `urn:uuid:` prefix, when it was first seen, and `channel` (`form` or `email`)                                                                                                                                                                                            |
+| `intake_runs`       | inquiry intake, at the end                                                   | time; first eight characters of the event id; service type, urgency and classification source; masked name and masked email; whether the contact, deal, alert and forward steps succeeded (`deal_ok` is empty when no deal was attempted, `forward_ok` for an email); the failed step names; duration; `ok` or `error`; `channel` |
+| `workflow_failures` | error workflow                                                               | time, workflow name, execution id, last node and error message                                                                                                                                                                                                                                                                    |
 
 The tables have no pruning of their own. Rows stay until the next [reset](#reset).
 
 An inquiry gets a row in `intake_runs` only when its execution reaches the end of the pipeline. A
-refused or duplicate request writes none, and neither does an execution that breaks off earlier.
+refused or duplicate request writes none, and neither does a
+[skipped mail](mailbox-intake.md#what-is-skipped) or an execution that breaks off earlier.
 
 ### Masking in the run log
 
@@ -41,20 +42,20 @@ email does not have the shape the intake gives them.
 
 ### n8n's execution history
 
-n8n keeps its own record of executions in its database. All four workflows set successful runs not
+n8n keeps its own record of executions in its database. All five workflows set successful runs not
 to be saved. Failed runs are saved. n8n prunes them after 168 hours, or earlier when there are more
 than 2,000 (`EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT` in both Compose
 files; pruning runs a little later than that).
 
 The data of a failed execution can contain the request as received: for the intake, the inquiry in
-clear. The instance owner can see it in the editor, which is not public. Runs started by hand in
-the editor are saved as well.
+clear, and for the mailbox intake the mail. The instance owner can see it in the editor, which is
+not public. Runs started by hand in the editor are saved as well.
 
 ## Reset
 
 `scripts/n8n/reset.cjs` puts the application database back to its demo data. In one transaction it
 empties `processed_events`, `intake_runs` and `workflow_failures`, restarts their row numbers, and
-inserts the rows of [`db/fixtures/`](../db/fixtures): six runs and two failures, dated relative to
+inserts the rows of [`db/fixtures/`](../db/fixtures): eight runs (two of them email runs) and two failures, dated relative to
 the moment of the reset. `processed_events` stays empty, so an event sent before the reset is
 accepted again.
 
@@ -98,8 +99,9 @@ anything else changes, so a failing migration stops the start.
 
 ## Error workflow
 
-`workflows/error-handler.json` runs when an execution of the inquiry intake or of the run log
-workflow fails: both name it in `settings.errorWorkflow`. The health workflow does not. This covers
+`workflows/error-handler.json` runs when an execution of the inquiry intake, the mailbox intake
+or the run log workflow fails: each names it in `settings.errorWorkflow`. The health workflow does
+not. A failed pipeline run of an email appears under `Inquiry intake`. This covers
 production executions; runs started by hand in the editor were not examined.
 
 It records one row in `workflow_failures` and posts one message to the Slack channel
@@ -117,6 +119,12 @@ addresses and long number sequences become `[redacted]`. Unless it is the intake
 line and cut to 300 characters. The stack trace and the data of the failed execution are not
 taken. An unquoted name or other free text inside an error message would still be stored and sent
 to Slack. The public run log does not show such a message.
+
+A [lost mailbox connection](mailbox-intake.md#mailbox-outages) has no execution. It is recorded
+and announced once for the outage, as `Mailbox intake` with an empty execution id, `unknown` as
+last node and the message `The trigger node [redacted] failed at runtime`. The public run log
+shows `Mailbox intake: unknown` and `unhandled error in unknown`. A mailbox that cannot be
+reached when the workflow is published raised no alert when tried.
 
 Limits:
 
@@ -157,12 +165,15 @@ first, with times in UTC. After the nightly reset, and until new inquiries arriv
 only the demo rows from [`db/fixtures/`](../db/fixtures), which are invented examples and not runs
 that happened.
 
-| `skill`                   | Rows read           | `input`                             | `output`                                               |
-| ------------------------- | ------------------- | ----------------------------------- | ------------------------------------------------------ |
-| `n8n-ai-inquiry-triage`   | `intake_runs`       | service type, masked name and email | service type, urgency and classification source        |
-| `hubspot-crm-integration` | `intake_runs`       | the same                            | contact `ok` or `failed`; deal `ok`, `failed`, skipped |
-| `slack-integration`       | `intake_runs`       | the same                            | `alert posted` or `alert failed`                       |
-| `workflow-error-handling` | `workflow_failures` | workflow name and last node         | the intake's own message, or `unhandled error in ...`  |
+| `skill`                   | Rows read                          | `input`                                    | `output`                                               |
+| ------------------------- | ---------------------------------- | ------------------------------------------ | ------------------------------------------------------ |
+| `n8n-ai-inquiry-triage`   | `intake_runs`                      | service type, masked name and email        | service type, urgency and classification source        |
+| `hubspot-crm-integration` | `intake_runs`                      | the same                                   | contact `ok` or `failed`; deal `ok`, `failed`, skipped |
+| `slack-integration`       | `intake_runs`                      | the same                                   | `alert posted` or `alert failed`                       |
+| `inbound-email-imap`      | `intake_runs` of `channel` `email` | `email inquiry from` masked name and email | the three outputs above, separated by `;`              |
+| `workflow-error-handling` | `workflow_failures`                | workflow name and last node                | the intake's own message, or `unhandled error in ...`  |
+
+The first three list website and email runs alike.
 
 `duration_ms` and `result` of an intake run are the stored values. A failure has `duration_ms` 0
 and `result` `error`. A stored error message is published only when it is the intake's own, which
@@ -223,6 +234,8 @@ max-age=30` on a 200, `no-store` on the others. The former helps only when a cac
   within 25 seconds.
 - `tests/integration/runs.test.ts`: the answers per skill, masking, status codes, headers, other
   methods, request bodies and an unreadable database.
+- `tests/integration/mailbox-intake.test.ts`: email runs in the run log, and what a lost mailbox
+  connection records and announces.
 - `tests/unit/migrate.test.ts`: the migrator and the reset against a stand-in database client.
 - `tests/unit/error-handler-code.test.ts` and `tests/unit/runs-code.test.ts`: the code of the
   Code nodes, run from the workflow files.

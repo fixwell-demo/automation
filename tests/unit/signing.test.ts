@@ -21,6 +21,13 @@ describe('sign', () => {
     expect(signature).toMatch(/^sha256=[0-9a-f]{64}$/);
   });
 
+  it('matches a vector computed outside Node', () => {
+    // printf '%s' '1766570000.{"a":1}' | openssl dgst -sha256 -hmac 'test-signing-key'
+    const expectedDigest = 'c1ffe85ccf4c272442f0874ededb1f5f1390d43094f2fcb469224ff17f48ce66';
+
+    expect(sign('test-signing-key', 1_766_570_000, '{"a":1}')).toBe(`sha256=${expectedDigest}`);
+  });
+
   it('signs a timestamp given as text exactly as written', () => {
     expect(sign(key, String(timestamp), rawBody)).toBe(sign(key, timestamp, rawBody));
     expect(sign(key, ' 1', rawBody)).toBe(expected(' 1', rawBody));

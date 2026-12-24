@@ -73,7 +73,10 @@ const MAILBOX = {
 
 const GROUP = 'IMAP_HOST, IMAP_USER and IMAP_PASSWORD';
 
-const hasMailbox = (env) => MAILBOX.group.every((variable) => env[variable]);
+// A value of blanks only, as a stray line in .env gives, counts as not set.
+const isSet = (value) => Boolean(value?.trim());
+
+const hasMailbox = (env) => MAILBOX.group.every((variable) => isSet(env[variable]));
 
 /** The mailbox credential, or nothing. The port and the flag are checked either way. */
 function buildMailbox(env) {
@@ -84,16 +87,16 @@ function buildMailbox(env) {
   const secure = env.IMAP_SECURE || 'true';
   if (secure !== 'true' && secure !== 'false') throw new Error('IMAP_SECURE is not true or false');
 
-  const missing = MAILBOX.group.filter((variable) => !env[variable]);
+  const missing = MAILBOX.group.filter((variable) => !isSet(env[variable]));
   if (missing.length === MAILBOX.group.length) return [];
   if (missing.length > 0) {
     throw new Error(`${missing.join(', ')} not set or empty: set all of ${GROUP}, or none`);
   }
   const { id, name, type } = MAILBOX;
   const data = {
-    user: env.IMAP_USER,
+    user: env.IMAP_USER.trim(),
     password: env.IMAP_PASSWORD,
-    host: env.IMAP_HOST,
+    host: env.IMAP_HOST.trim(),
     port: Number(port),
     secure: secure === 'true',
     allowUnauthorizedCerts: false,

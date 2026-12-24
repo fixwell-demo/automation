@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildMessage, dotStuff, type Mail } from '../helpers/mail.ts';
 
 const MAIL: Mail = {
-  from: 'Ada Lovelace <ada@example.com>',
+  from: 'Dana Reyes <dana@example.com>',
   to: 'intake@example.com',
   subject: 'Leaking tap',
   text: 'The kitchen tap drips.',
@@ -39,7 +39,7 @@ describe('buildMessage', () => {
     const { message, messageId } = buildMessage(MAIL);
     const { headers, body } = parse(message);
 
-    expect(headers.get('From')).toBe('Ada Lovelace <ada@example.com>');
+    expect(headers.get('From')).toBe('Dana Reyes <dana@example.com>');
     expect(headers.get('To')).toBe('intake@example.com');
     expect(headers.get('Subject')).toBe('Leaking tap');
     expect(headers.get('Message-ID')).toBe(messageId);
@@ -78,7 +78,7 @@ describe('buildMessage', () => {
 
   it('encodes a non-ASCII subject and display name, in words of at most 75 characters', () => {
     const subject = `Robinet stricat în bucătărie ${'ș'.repeat(60)} 🚰`;
-    const { message } = buildMessage({ ...MAIL, subject, from: 'Zoë Müller <zoe@example.com>' });
+    const { message } = buildMessage({ ...MAIL, subject, from: 'Zoë Marlowe <zoe@example.com>' });
     const { headers } = parse(message);
     const words = message.match(/=\?UTF-8\?B\?[^?]*\?=/g) ?? [];
 
@@ -86,7 +86,7 @@ describe('buildMessage', () => {
     expect(words.every((word) => word.length <= 75)).toBe(true);
     expect(message.split('\r\n').every((line) => /^[ -~]*$/.test(line))).toBe(true);
     expect(decodeWords(headers.get('Subject') ?? '')).toBe(subject);
-    expect(decodeWords(headers.get('From') ?? '')).toBe('Zoë Müller <zoe@example.com>');
+    expect(decodeWords(headers.get('From') ?? '')).toBe('Zoë Marlowe <zoe@example.com>');
   });
 
   it('quotes a display name that has a comma', () => {

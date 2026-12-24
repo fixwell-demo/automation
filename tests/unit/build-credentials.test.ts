@@ -164,6 +164,31 @@ describe('the optional mailbox credential', () => {
     );
   });
 
+  it('is left out when all three are blank', () => {
+    const blank = { IMAP_HOST: '   ', IMAP_USER: ' ', IMAP_PASSWORD: '\t \n' };
+
+    expect(mailbox(blank)).toBeUndefined();
+    const output = execFileSync(process.execPath, [SCRIPT, '--list'], {
+      env: { PATH: process.env['PATH'], ...ENV, ...blank },
+      encoding: 'utf8',
+    });
+    expect(output).toBe(`${LISTING}${LEFT_OUT}`);
+  });
+
+  it('stores the host and the login trimmed, the password exactly as given', () => {
+    const data = mailbox({
+      IMAP_HOST: ' imap.example.com\n',
+      IMAP_USER: '\tintake ',
+      IMAP_PASSWORD: ' value-of-mailbox ',
+    })?.data;
+
+    expect(data).toMatchObject({
+      host: 'imap.example.com',
+      user: 'intake',
+      password: ' value-of-mailbox ',
+    });
+  });
+
   // A typo must not wait for the day the mailbox is configured.
   it('checks the port and the flag without a mailbox too', () => {
     expect(() => mailbox({ IMAP_PORT: 'imaps' })).toThrow('IMAP_PORT');
@@ -212,6 +237,7 @@ describe('build-credentials.cjs as a script', () => {
     [{ IMAP_HOST: 'imap.example.com' }, 'IMAP_USER, IMAP_PASSWORD'],
     [{ IMAP_PASSWORD: 'value-of-mailbox' }, 'IMAP_HOST, IMAP_USER'],
     [{ ...MAILBOX, IMAP_USER: '' }, 'IMAP_USER'],
+    [{ ...MAILBOX, IMAP_HOST: '   ' }, 'IMAP_HOST'],
   ])('fails on a partly set mailbox group %j, naming %s and no value', (mailbox, missing) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [SCRIPT], {
       env: { ...env, ...mailbox },

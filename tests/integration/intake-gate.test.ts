@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
+import { INTAKE_WORKFLOW_ID, latestExecution, waitForIdle } from '../helpers/executions.ts';
 import {
   inboundSecret,
   mockRequests,
@@ -304,4 +305,31 @@ describe('the webhook', () => {
     expect(answer.status).toBeGreaterThanOrEqual(400);
     expect(await mockRequests()).toEqual([]);
   });
+
+  // N8N_PAYLOAD_SIZE_MAX does not cover multipart/form-data. n8n limits its files with another
+  // setting and has none for its other fields, which it parses up to a fixed 20 MiB.
+  it.each([
+    ['a file', new Blob(['x'.repeat(2 * 1024 * 1024)]), 413],
+    ['a field', 'x'.repeat(2 * 1024 * 1024), 401],
+  ])(
+    'answers 2 MiB in %s of an unsigned multipart body without an error',
+    async (_name, part, status) => {
+      await waitForIdle(INTAKE_WORKFLOW_ID);
+      const before = await latestExecution(INTAKE_WORKFLOW_ID);
+      const form = new FormData();
+      form.append('data', part);
+
+      const response = await fetch(`${inject('stack').n8nUrl}/webhook/inquiry`, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(30_000),
+      });
+      await response.body?.cancel();
+
+      expect(response.status).toBe(status);
+      expect(await mockRequests()).toEqual([]);
+      // Only a failed execution stays listed.
+      expect(await latestExecution(INTAKE_WORKFLOW_ID)).toEqual(before);
+    },
+  );
 });

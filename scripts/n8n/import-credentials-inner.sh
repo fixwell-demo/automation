@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs inside the n8n container, where scripts/n8n is mounted at /fixwell: builds the credentials
-# from the container's environment and imports them. See scripts/import-credentials.sh.
+# Runs inside the n8n container, which has this directory at /fixwell (mounted locally, copied
+# into the deployed image): builds the credentials from the container's environment and imports
+# them. Run by scripts/import-credentials.sh and by deploy/start.sh.
 set -eu
 umask 077
 file=$(mktemp)

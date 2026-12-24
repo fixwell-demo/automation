@@ -201,6 +201,19 @@ jobs:
             fi
             sleep 5
           done
+      # Shows that the intake workflow is published and that its signature check answers.
+      - name: Check that the inquiry webhook refuses an unsigned request
+        run: |
+          expected='{"error":"invalid_signature"} 401'
+          deadline=$((SECONDS + 180))
+          until [ "$(curl -sS --max-time 10 -w ' %{http_code}' -H 'Content-Type: application/json' \
+            --data '{"probe":true}' https://flows.fixwelldemo.com/webhook/inquiry)" = "$expected" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo 'the inquiry webhook did not refuse an unsigned request within 3 minutes' >&2
+              exit 1
+            fi
+            sleep 5
+          done
       - name: Check that only webhooks are public
         run: |
           for path in / /rest/settings; do
@@ -210,7 +223,11 @@ jobs:
           done
           # Routed to n8n, which must answer the bare path with its own 404, not the
           # editor page and not an error page from in front of it.
-          status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+          status=$(curl -sS --max-time 10 -o "$RUNNER_TEMP/webhook.html" -w '%{http_code}' \
             https://flows.fixwelldemo.com/webhook/)
           echo "/webhook/: $status"
           [ "$status" = 404 ]
+          if grep -qE '__n8nSettings|n8n\.io - Workflow Automation' "$RUNNER_TEMP/webhook.html"; then
+            echo '/webhook/ serves the editor page' >&2
+            exit 1
+          fi

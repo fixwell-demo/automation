@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the deployed image and runs deploy/compose.yml with it the way the server does, with
-# generated secrets and a network of its own in place of `edge`, then checks the result.
+# generated secrets and a network of its own in place of `edge`, then checks the result, including
+# one signed inquiry through the intake workflow against the mock server of the stack.
 # Everything it creates is named automation-smoke..., apart from the image tag, and is removed.
 #
 # KEEP_IMAGE=1  keep the ghcr.io/fixwell-demo/automation:smoke tag
@@ -47,7 +48,9 @@ masked_logs() {
   compose logs --no-color --tail 60 2>&1 |
     sed -e "s/$postgres_password/***/g" -e "s/$db_password/***/g" \
       -e "s/$encryption_key/***/g" -e "s/$runners_token/***/g" \
-      -e "s/$owner_password/***/g" -e 's/\$2[aby]\$[./A-Za-z0-9$]*/***/g'
+      -e "s/$owner_password/***/g" -e "s/$inbound_secret/***/g" -e "s/$ops_secret/***/g" \
+      -e "s/$claude_key/***/g" -e "s/$hubspot_token/***/g" -e "s/$slack_token/***/g" \
+      -e 's/\$2[aby]\$[./A-Za-z0-9$]*/***/g'
 }
 
 cleanup() {
@@ -77,6 +80,12 @@ db_password=$(openssl rand -hex 24)
 encryption_key=$(openssl rand -hex 24)
 runners_token=$(openssl rand -hex 24)
 owner_password=$(openssl rand -hex 24)
+inbound_secret=$(openssl rand -hex 32)
+ops_secret=$(openssl rand -hex 32)
+# Made up: the mock server answers, and records what it receives.
+claude_key=$(openssl rand -hex 24)
+hubspot_token=$(openssl rand -hex 24)
+slack_token=$(openssl rand -hex 24)
 hash_line=$(printf '%s\n' "$owner_password" | node scripts/hash-owner-password.ts)
 (
   umask 077
@@ -87,6 +96,11 @@ N8N_ENCRYPTION_KEY=$encryption_key
 N8N_RUNNERS_AUTH_TOKEN=$runners_token
 N8N_INSTANCE_OWNER_EMAIL=owner@example.com
 $hash_line
+INBOUND_HMAC_SECRET=$inbound_secret
+OPS_APP_HMAC_SECRET=$ops_secret
+ANTHROPIC_API_KEY=$claude_key
+HUBSPOT_ACCESS_TOKEN=$hubspot_token
+SLACK_BOT_TOKEN=$slack_token
 ENV
 )
 cp deploy/compose.yml "$tmp/compose.yml"
@@ -109,7 +123,44 @@ get() {
     -qO- -T 5 "http://automation:5678$1"
 }
 
-wait_for_webhook() {
+# Posts standard input to the inquiry webhook from a throwaway container on the network the proxy
+# would use, and prints "<status> <body>". With INBOUND_HMAC_SECRET set, the input is an inquiry
+# that gets a new id and is signed as the website signs it. The secret travels in the environment,
+# not on a command line.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+post_script='
+const { createHmac, randomUUID } = require("node:crypto");
+(async () => {
+  let body = require("node:fs").readFileSync(0, "utf8");
+  const headers = { "content-type": "application/json" };
+  const secret = process.env.INBOUND_HMAC_SECRET;
+  if (secret) {
+    body = JSON.stringify({ ...JSON.parse(body), id: randomUUID() });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const digest = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
+    Object.assign(headers, {
+      "x-fixwell-event": "inquiry.created",
+      "x-fixwell-delivery": randomUUID(),
+      "x-fixwell-timestamp": timestamp,
+      "x-fixwell-signature": `sha256=${digest}`,
+    });
+  }
+  const response = await fetch("http://automation:5678/webhook/inquiry", {
+    method: "POST", headers, body, signal: AbortSignal.timeout(10000),
+  });
+  console.log(response.status, await response.text());
+})().catch((error) => {
+  console.log(error.message);
+  process.exit(1);
+});'
+
+post_inquiry() {
+  docker run --rm -i --name "$probe" --network "$network" -e INBOUND_HMAC_SECRET \
+    --entrypoint node "$image" -e "$post_script"
+}
+
+# n8n can start serving the two workflows seconds apart.
+wait_for_webhooks() {
   deadline=$(($(date +%s) + 90))
   while :; do
     body=$(get /webhook/health 2>&1) || true
@@ -118,19 +169,79 @@ wait_for_webhook() {
     sleep 2
   done
   step '/webhook/health answers'
+  # Unsigned: a 401 shows that the workflow is published and that its gate works.
+  while :; do
+    answer=$(printf '{}' | INBOUND_HMAC_SECRET='' post_inquiry) || true
+    [ "$answer" != '401 {"error":"invalid_signature"}' ] || break
+    [ "$(date +%s)" -lt "$deadline" ] || fail "/webhook/inquiry not answering after 90s: $answer"
+    sleep 2
+  done
+  step '/webhook/inquiry refuses an unsigned request'
 }
 
-# /webhook/ is routed publicly but matches no webhook: it must not answer with the editor page.
+# Runs inside the stack, the only place the mock is reachable from. It names what is missing and
+# never prints a recorded request: their headers hold the tokens.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+mock_script='
+const wanted = [
+  "anthropic /v1/messages",
+  "hubspot /crm/v3/objects/contacts/batch/upsert",
+  "hubspot /crm/v3/objects/deals",
+  "slack /api/chat.postMessage",
+  "ops-app /api/webhooks/automation",
+];
+fetch("http://egress:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
+  .then((response) => response.json())
+  .then(({ requests }) => {
+    const seen = new Set(requests.map((r) => `${r.service} ${r.path}`));
+    const missing = wanted.filter((call) => !seen.has(call));
+    if (missing.length === 0) return;
+    console.log(`not received: ${missing.join(", ")}`);
+    process.exit(1);
+  })
+  .catch((error) => {
+    console.log(error.message);
+    process.exit(1);
+  });'
+
+assert_intake_reaches_the_mock() {
+  answer=$(INBOUND_HMAC_SECRET=$inbound_secret post_inquiry \
+    <tests/fixtures/inquiries/valid-plumbing.json) || true
+  case $answer in
+    '202 {"status":"accepted",'*) ;;
+    *) fail "a signed inquiry was not accepted: $answer" ;;
+  esac
+  step 'a signed inquiry is accepted'
+  deadline=$(($(date +%s) + 60))
+  until missing=$(compose exec -T automation node -e "$mock_script" 2>&1); do
+    [ "$(date +%s)" -lt "$deadline" ] || fail "the mock after 60s: $missing"
+    sleep 2
+  done
+  step 'the mock received the Claude, HubSpot, Slack and ops app requests'
+}
+
+# /webhook/ is routed publicly but matches no webhook: it must answer 404, without the editor page.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+bare_path_script='
+fetch("http://automation:5678/webhook/", {
+  redirect: "manual", headers: { accept: "text/html" }, signal: AbortSignal.timeout(5000),
+})
+  .then(async (response) => {
+    const body = await response.text();
+    const editor = ["__n8nSettings", "n8n.io - Workflow Automation"].some((m) => body.includes(m));
+    if (response.status === 404 && !editor) return;
+    console.log(`status ${response.status}${editor ? ", the editor page" : ""}`);
+    process.exit(1);
+  })
+  .catch((error) => {
+    console.log(error.message);
+    process.exit(1);
+  });'
+
 assert_no_page_on_bare_webhook_path() {
-  headers=$(docker run --rm --name "$probe" --network "$network" --entrypoint wget "$probe_image" \
-    -S -O /dev/null -T 5 http://automation:5678/webhook/ 2>&1) || true
-  # Without an HTTP answer there is nothing to judge.
-  printf '%s\n' "$headers" | grep -q 'HTTP/1\.1 ' || fail "/webhook/ gave no HTTP answer: $headers"
-  if printf '%s\n' "$headers" | grep -q 'HTTP/1\.1 200' &&
-    printf '%s\n' "$headers" | grep -qi 'content-type: *text/html'; then
-    fail '/webhook/ serves an HTML page'
-  fi
-  step '/webhook/ serves no page'
+  answer=$(docker run --rm --name "$probe" --network "$network" --entrypoint node "$image" \
+    -e "$bare_path_script" 2>&1) || fail "/webhook/: $answer"
+  step '/webhook/ is 404 and not the editor page'
 }
 
 probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | head -n 1)
@@ -138,7 +249,8 @@ probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | 
 
 step 'first start'
 up
-wait_for_webhook
+wait_for_webhooks
+assert_intake_reaches_the_mock
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
 assert_no_page_on_bare_webhook_path
@@ -166,12 +278,21 @@ for container in $containers; do
   step "$name: user $uid, no host port"
 done
 
+# A service called egress on the shared network would answer other projects too.
+egress=$(compose ps -q egress)
+[ -n "$egress" ] || fail 'no egress container'
+networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$egress")
+[ "$networks" = "${project}_internal " ] || fail "egress is attached to: $networks"
+ports=$(docker inspect -f '{{len .HostConfig.PortBindings}} {{.HostConfig.PublishAllPorts}}' "$egress")
+[ "$ports" = '0 false' ] || fail 'egress publishes a host port'
+step "egress is on ${project}_internal only and publishes no port"
+
 step 'second up'
 up
-wait_for_webhook
+wait_for_webhooks
 
 step 'restart of automation'
 compose restart automation
-wait_for_webhook
+wait_for_webhooks
 
 step 'passed'

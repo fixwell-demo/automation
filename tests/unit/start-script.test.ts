@@ -9,7 +9,13 @@ import { ROOT, run, type Result } from '../integration/env.ts';
 
 const N8N_STUB = `#!/bin/sh
 printf 'n8n %s\\n' "$*" >>"$STUB_LOG"
+# Which commands ran with key rotation off.
+[ "\${N8N_ENV_FEAT_ENCRYPTION_KEY_ROTATION:-}" != false ] || printf '%s\\n' "$1" >>"$STUB_LOG.flag"
 case "$1" in
+  import:credentials)
+    echo "$STUB_CREDENTIALS_OUTPUT"
+    exit "$STUB_CREDENTIALS_EXIT"
+    ;;
   import:workflow)
     echo "$STUB_IMPORT_OUTPUT"
     exit "$STUB_IMPORT_EXIT"
@@ -28,6 +34,16 @@ case "$1" in
 esac
 `;
 
+// Stands in for the builder the in-container import script runs from /fixwell; the script itself
+// is the real one. Its arguments, not its path, say what was asked.
+const NODE_STUB = `#!/bin/sh
+case "$2" in
+  --list) echo 'stubCredential01 (stub)' ;;
+  --mask) cat ;;
+  *) echo '[]' ;;
+esac
+`;
+
 const SERVER_STUB = `#!/bin/sh
 printf 'server %s\\n' "$#" >>"$STUB_LOG"
 `;
@@ -41,6 +57,11 @@ const REQUIRED = [
   'N8N_RUNNERS_AUTH_TOKEN',
   'N8N_INSTANCE_OWNER_EMAIL',
   'N8N_INSTANCE_OWNER_PASSWORD_HASH',
+  'INBOUND_HMAC_SECRET',
+  'OPS_APP_HMAC_SECRET',
+  'ANTHROPIC_API_KEY',
+  'HUBSPOT_ACCESS_TOKEN',
+  'SLACK_BOT_TOKEN',
 ];
 
 const valueOf = (name: string): string => `value-of-${name}`;
@@ -65,6 +86,8 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
         FIXWELL_WORKFLOWS_DIR: workflows,
         FIXWELL_SERVER: join(directory, 'server'),
         STUB_LOG: log,
+        STUB_CREDENTIALS_OUTPUT: 'stub: imported',
+        STUB_CREDENTIALS_EXIT: '0',
         STUB_IMPORT_OUTPUT: 'stub: imported',
         STUB_IMPORT_EXIT: '0',
         STUB_PUBLISH_FAIL_ID: '',
@@ -74,7 +97,14 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
       20_000,
     );
 
-  const calls = (): string[] => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  // The credentials file has a random name.
+  const calls = (): string[] =>
+    readFileSync(log, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((call) => call.replace(/^(n8n import:credentials --input=).+$/, '$1<file>'));
+
+  const IMPORT_CREDENTIALS = 'n8n import:credentials --input=<file>';
 
   const importCall = (): string => `n8n import:workflow --separate --input=${workflows}`;
   const publish = (id: string): string => `n8n publish:workflow --id=${id}`;
@@ -88,9 +118,14 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     writeFileSync(log, '');
     writeFileSync(join(directory, 'n8n'), N8N_STUB, { mode: 0o755 });
     writeFileSync(join(directory, 'server'), SERVER_STUB, { mode: 0o755 });
+    writeFileSync(join(directory, 'node'), NODE_STUB, { mode: 0o755 });
     // Side by side, as in the image.
     copyFileSync(join(ROOT, 'deploy/start.sh'), join(directory, 'start.sh'));
     copyFileSync(join(ROOT, 'scripts/lib/workflow-ids.sh'), join(directory, 'workflow-ids.sh'));
+    copyFileSync(
+      join(ROOT, 'scripts/n8n/import-credentials-inner.sh'),
+      join(directory, 'import-credentials-inner.sh'),
+    );
     addWorkflow('first.json', { id: FIRST, name: 'First' });
     addWorkflow('second.json', { id: SECOND, name: 'Second' });
   });
@@ -99,16 +134,17 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  it('imports, publishes and confirms every workflow, then starts the server', async () => {
+  it('imports the credentials, then publishes every workflow, then starts the server', async () => {
     const result = await start();
 
     expect(result).toEqual({
       code: 0,
-      stdout: `published ${FIRST}\npublished ${SECOND}\n`,
+      stdout: `imported stubCredential01 (stub)\npublished ${FIRST}\npublished ${SECOND}\n`,
       stderr: '',
     });
     // The server gets no arguments: the base entrypoint then starts n8n.
     expect(calls()).toEqual([
+      IMPORT_CREDENTIALS,
       importCall(),
       publish(FIRST),
       publish(SECOND),
@@ -133,13 +169,32 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.stderr).toBe(`missing required variables: ${REQUIRED.join(' ')}\n`);
   });
 
+  // Without it n8n cannot encrypt on a database that no server has started on.
+  it('turns key rotation off for the credentials import and for nothing else', async () => {
+    await start();
+
+    expect(readFileSync(`${log}.flag`, 'utf8')).toBe('import:credentials\n');
+  });
+
+  it('imports no workflow and starts no server when the credentials import fails', async () => {
+    const result = await start({
+      STUB_CREDENTIALS_EXIT: '1',
+      STUB_CREDENTIALS_OUTPUT: 'stub: no database',
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('stub: no database');
+    expect(result.stderr).toContain('importing the credentials failed');
+    expect(calls()).toEqual([IMPORT_CREDENTIALS]);
+  });
+
   it('never starts the server when the import fails', async () => {
     const result = await start({ STUB_IMPORT_EXIT: '1', STUB_IMPORT_OUTPUT: 'stub: cannot parse' });
 
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('import failed');
     expect(result.stderr).toContain('stub: cannot parse');
-    expect(calls()).toEqual([importCall()]);
+    expect(calls()).toEqual([IMPORT_CREDENTIALS, importCall()]);
   });
 
   it('names the id that could not be published', async () => {
@@ -147,7 +202,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
 
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain(`publishing ${SECOND} failed`);
-    expect(calls()).toEqual([importCall(), publish(FIRST), publish(SECOND)]);
+    expect(calls()).toEqual([IMPORT_CREDENTIALS, importCall(), publish(FIRST), publish(SECOND)]);
   });
 
   it('never starts the server when an id is not active', async () => {

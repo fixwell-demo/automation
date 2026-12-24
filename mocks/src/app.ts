@@ -195,8 +195,13 @@ function send(
 }
 
 export function createMockApp(
-  options: { maxBodyBytes?: number; defaultRules?: RuleInput[] } = {},
+  options: { maxBodyBytes?: number; maxRequests?: number; defaultRules?: RuleInput[] } = {},
 ): http.Server {
+  // How many requests are kept; the oldest go first.
+  const maxRequests = options.maxRequests ?? Infinity;
+  if (maxRequests !== Infinity && !isIntegerBetween(maxRequests, 1, Number.MAX_SAFE_INTEGER)) {
+    throw new Error('maxRequests must be a positive integer');
+  }
   // Behind the programmed rules, and out of reach of the control API.
   const defaults = (options.defaultRules ?? []).map(parseDefaultRule);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
@@ -279,6 +284,7 @@ export function createMockApp(
       headers: req.headers,
       body: parseBody(raw, req.headers['content-type']),
     });
+    if (requests.length > maxRequests) requests.shift();
 
     const rule = takeRule(service, method, rest);
     if (!rule) {

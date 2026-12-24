@@ -15,6 +15,8 @@ services:
         condition: service_healthy
       db-init:
         condition: service_completed_successfully
+      egress:
+        condition: service_healthy
     networks: [edge, internal]
     environment:
       DB_TYPE: postgresdb
@@ -30,8 +32,27 @@ services:
       N8N_INSTANCE_OWNER_LAST_NAME: Owner
       N8N_INSTANCE_OWNER_PASSWORD_HASH: ${N8N_INSTANCE_OWNER_PASSWORD_HASH}
 
+      # Secrets of the called services, turned into n8n credentials at every start by
+      # start.sh. Workflows cannot read them: n8n blocks $env access.
+      INBOUND_HMAC_SECRET: ${INBOUND_HMAC_SECRET}
+      OPS_APP_HMAC_SECRET: ${OPS_APP_HMAC_SECRET}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+
+      # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
+      # default, set here so that it cannot change unnoticed.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'
+
+      # Workflows may not call private addresses, except the one host all outbound calls go to.
+      N8N_SSRF_PROTECTION_ENABLED: 'true'
+      N8N_SSRF_ALLOWED_HOSTNAMES: egress
+
       N8N_RUNNERS_MODE: external
       N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+      # Seconds (default 60) before a Code node is cancelled, so that a stuck one cannot hold an
+      # execution slot for long. Set on the runners too.
+      N8N_RUNNERS_TASK_TIMEOUT: '20'
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
 
       # The bare path /webhook/ matches no webhook and would fall through to the editor page,
@@ -53,10 +74,19 @@ services:
       N8N_WEBHOOK_URL: https://flows.fixwelldemo.com/
       N8N_EDITOR_BASE_URL: https://flows.fixwelldemo.com/
       GENERIC_TIMEZONE: Europe/Bucharest
+      # MiB (default 16). Applies to webhook bodies, except multipart/form-data. An inquiry is a
+      # few KiB.
+      N8N_PAYLOAD_SIZE_MAX: '1'
+      # MiB (default 200). The files of a multipart/form-data body; n8n has no setting for its
+      # other fields.
+      N8N_FORMDATA_FILE_SIZE_MAX: '1'
 
       EXECUTIONS_TIMEOUT: '120'
       # Caps what a workflow's own settings can raise the timeout to.
       EXECUTIONS_TIMEOUT_MAX: '300'
+      # Default for workflows that do not say: successful runs would fill the history below and push
+      # the failed ones out.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
       EXECUTIONS_DATA_MAX_AGE: '168'
       EXECUTIONS_DATA_PRUNE_MAX_COUNT: '2000'
       N8N_CONCURRENCY_PRODUCTION_LIMIT: '5'
@@ -92,6 +122,28 @@ services:
       - traefik.http.middlewares.automation-webhooks.ratelimit.burst=20
       # Per visitor: the last X-Forwarded-For entry, not the address of the Cloudflare edge.
       - traefik.http.middlewares.automation-webhooks.ratelimit.sourcecriterion.ipstrategy.depth=1
+
+  # In this deployment the Claude API, HubSpot, Slack and the ops app are stood in for by this mock
+  # server: fixed answers, nothing is passed on. When real accounts exist it must be replaced by a
+  # forwarding proxy with the same name, which the workflows and credentials call.
+  # Never on `edge`: a service called `egress` there would answer other projects too.
+  egress:
+    <<: *service
+    image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
+    user: node
+    networks: [internal]
+    entrypoint: ['node', '/fixwell/mock/server.ts']
+    environment:
+      # It keeps what it receives in memory.
+      MOCK_MAX_REQUESTS: '200'
+    mem_limit: 128m
+    read_only: true
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/__control/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
 
   postgres:
     <<: *service
@@ -176,6 +228,7 @@ services:
         condition: service_healthy
     environment:
       N8N_RUNNERS_TASK_BROKER_URI: http://automation:5679
+      N8N_RUNNERS_TASK_TIMEOUT: '20'
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
     mem_limit: 384m
     read_only: true

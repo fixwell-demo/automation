@@ -30,6 +30,27 @@ async function close(server: Server): Promise<void> {
   await once(server, 'close');
 }
 
+describe('the bound on recorded requests', () => {
+  it('keeps the newest requests and drops the oldest first', async () => {
+    const server = createMockApp({ maxRequests: 2 });
+    const base = await listen(server);
+    try {
+      for (const path of ['one', 'two', 'three']) await fetch(`${base}/slack/${path}`);
+
+      const res = await fetch(`${base}/__control/requests`);
+      const { requests } = (await res.json()) as { requests: RecordedRequest[] };
+
+      expect(requests.map((request) => request.path)).toEqual(['/two', '/three']);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])('refuses %s as a bound', (maxRequests) => {
+    expect(() => createMockApp({ maxRequests })).toThrow('maxRequests');
+  });
+});
+
 describe('mock server', () => {
   let server: Server;
   let base: string;

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Entrypoint of the deployed image: imports and publishes the workflows baked into it, then
-# replaces itself with the n8n server, so nothing answers before the workflows are in place.
-# Both CLI commands work on a database the server has never started on, and a publish made
-# while n8n is stopped is applied when it starts.
+# Entrypoint of the deployed image: creates the credentials from the environment, imports and
+# publishes the workflows baked into it, then replaces itself with the n8n server, so nothing
+# answers before both are in place. The CLI commands work on a database the server has never
+# started on, and a publish made while n8n is stopped is applied when it starts.
 #
 # Exits 78 when a required variable is empty. No value is ever printed.
 # FIXWELL_WORKFLOWS_DIR and FIXWELL_SERVER exist for the tests only.
@@ -20,7 +20,12 @@ for name in \
   N8N_ENCRYPTION_KEY \
   N8N_RUNNERS_AUTH_TOKEN \
   N8N_INSTANCE_OWNER_EMAIL \
-  N8N_INSTANCE_OWNER_PASSWORD_HASH; do
+  N8N_INSTANCE_OWNER_PASSWORD_HASH \
+  INBOUND_HMAC_SECRET \
+  OPS_APP_HMAC_SECRET \
+  ANTHROPIC_API_KEY \
+  HUBSPOT_ACCESS_TOKEN \
+  SLACK_BOT_TOKEN; do
   eval "value=\${$name:-}"
   [ -n "$value" ] || missing="$missing $name"
 done
@@ -43,6 +48,18 @@ workflows=${FIXWELL_WORKFLOWS_DIR:-/workflows}
 listing=$(list_ids "$workflows") || fail "could not read the workflow ids from $workflows"
 ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 [ -n "$ids" ] || fail "no workflow ids were read from $workflows"
+
+# First: n8n refuses to publish a workflow whose credentials do not exist. The script is the one
+# the local stack runs; it masks the values in what it prints.
+#
+# The variable is for this one command. n8n 3.7.6 encrypts with a data key that it keeps in the
+# database and that only a starting server creates, so on a new database the import fails with
+# "No active encryption key found". With key rotation off the CLI encrypts with
+# N8N_ENCRYPTION_KEY itself, the older format, which the server still reads. The smoke test
+# proves both on every image change: scripts/deploy-smoke.sh.
+N8N_ENV_FEAT_ENCRYPTION_KEY_ROTATION=false \
+  sh "$(dirname -- "$0")/import-credentials-inner.sh" </dev/null ||
+  fail 'importing the credentials failed'
 
 output=$(n8n_cli import:workflow --separate --input="$workflows") ||
   fail "import failed:

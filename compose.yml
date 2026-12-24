@@ -91,6 +91,9 @@ services:
       GENERIC_TIMEZONE: Europe/Bucharest
       # MiB (default 16). Applies to webhook bodies, except multipart/form-data. An inquiry is a few KiB.
       N8N_PAYLOAD_SIZE_MAX: '1'
+      # MiB (default 200). The files of a multipart/form-data body; n8n has no setting for its
+      # other fields.
+      N8N_FORMDATA_FILE_SIZE_MAX: '1'
 
       EXECUTIONS_TIMEOUT: '120'
       # Caps what a workflow's own settings can raise the timeout to.

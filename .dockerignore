@@ -2,4 +2,7 @@
 *
 !deploy/start.sh
 !scripts/lib/workflow-ids.sh
+!scripts/n8n/build-credentials.cjs
+!scripts/n8n/import-credentials-inner.sh
+!mocks/src/*.ts
 !workflows/*.json

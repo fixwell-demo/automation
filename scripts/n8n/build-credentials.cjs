@@ -42,6 +42,23 @@ const CREDENTIALS = [
     variable: 'SLACK_BOT_TOKEN',
     data: (accessToken) => ({ accessToken }),
   },
+  {
+    id: 'fixwellCredAppDb01',
+    name: 'Fixwell app database',
+    type: 'postgres',
+    variable: 'APP_DB_PASSWORD',
+    data: (password) => ({
+      host: 'postgres',
+      port: 5432,
+      database: 'fixwell',
+      user: 'fixwell_app',
+      password,
+      ssl: 'disable',
+      allowUnauthorizedCerts: false,
+      maxConnections: 5,
+      sshTunnel: false,
+    }),
+  },
 ];
 
 function buildCredentials(env) {

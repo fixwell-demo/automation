@@ -36,6 +36,7 @@ const SECRETS = {
   ANTHROPIC_API_KEY: 'value-of-claude',
   HUBSPOT_ACCESS_TOKEN: 'value-of-hubspot',
   SLACK_BOT_TOKEN: 'value-of-slack',
+  APP_DB_PASSWORD: 'value-of-app-db',
 };
 
 describe('import-credentials.sh', { timeout: 30_000 }, () => {
@@ -84,6 +85,7 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
         'imported fixwellCredClaude1 (anthropicApi)',
         'imported fixwellCredHubspt1 (hubspotAppToken)',
         'imported fixwellCredSlack01 (slackApi)',
+        'imported fixwellCredAppDb01 (postgres)',
         '',
       ].join('\n'),
       stderr: '',

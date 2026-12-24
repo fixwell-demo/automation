@@ -1,8 +1,9 @@
 #!/bin/sh
-# Entrypoint of the deployed image: creates the credentials from the environment, imports and
-# publishes the workflows baked into it, then replaces itself with the n8n server, so nothing
-# answers before both are in place. The CLI commands work on a database the server has never
-# started on, and a publish made while n8n is stopped is applied when it starts.
+# Entrypoint of the deployed image: migrates the application database, creates the credentials
+# from the environment, imports and publishes the workflows baked into it, then replaces itself
+# with the n8n server, so nothing answers before all of it is in place. The CLI commands work on a
+# database the server has never started on, and a publish made while n8n is stopped is applied when
+# it starts.
 #
 # Exits 78 when a required variable is empty. No value is ever printed.
 # FIXWELL_WORKFLOWS_DIR and FIXWELL_SERVER exist for the tests only.
@@ -25,7 +26,8 @@ for name in \
   OPS_APP_HMAC_SECRET \
   ANTHROPIC_API_KEY \
   HUBSPOT_ACCESS_TOKEN \
-  SLACK_BOT_TOKEN; do
+  SLACK_BOT_TOKEN \
+  APP_DB_PASSWORD; do
   eval "value=\${$name:-}"
   [ -n "$value" ] || missing="$missing $name"
 done
@@ -49,8 +51,12 @@ listing=$(list_ids "$workflows") || fail "could not read the workflow ids from $
 ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 [ -n "$ids" ] || fail "no workflow ids were read from $workflows"
 
-# First: n8n refuses to publish a workflow whose credentials do not exist. The script is the one
-# the local stack runs; it masks the values in what it prints.
+# The script waits for Postgres to accept the application role.
+node "$(dirname -- "$0")/migrate.cjs" </dev/null ||
+  fail 'migrating the application database failed'
+
+# Before the workflows: n8n refuses to publish a workflow whose credentials do not exist. The
+# script is the one the local stack runs; it masks the values in what it prints.
 #
 # The variable is for this one command. n8n 3.7.6 encrypts with a data key that it keeps in the
 # database and that only a starting server creates, so on a new database the import fails with

@@ -9,6 +9,7 @@ import { CLI_TIMEOUT_MS, compose, runScript, succeeded, type Result } from './en
 const { env, n8nUrl, mocksUrl } = inject('stack');
 
 const EXPECTED = [
+  ['fixwellCredAppDb01', 'postgres', 'Fixwell app database'],
   ['fixwellCredClaude1', 'anthropicApi', 'Claude API'],
   ['fixwellCredHmacIn1', 'crypto', 'Website inbound HMAC'],
   ['fixwellCredHmacOp1', 'crypto', 'Ops app outbound HMAC'],
@@ -23,6 +24,7 @@ const SECRET_FIELDS = [
   ['fixwellCredClaude1', 'apiKey', 'ANTHROPIC_API_KEY'],
   ['fixwellCredHubspt1', 'appToken', 'HUBSPOT_ACCESS_TOKEN'],
   ['fixwellCredSlack01', 'accessToken', 'SLACK_BOT_TOKEN'],
+  ['fixwellCredAppDb01', 'password', 'APP_DB_PASSWORD'],
 ] as const;
 
 interface Exported {
@@ -70,7 +72,7 @@ const identity = ({ id, type, name }: Exported): string[] => [id, type, name];
 
 describe('credentials', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
   // Imported once by the global setup.
-  it('holds exactly the five, each with the value of its variable', async () => {
+  it('holds exactly the six, each with the value of its variable', async () => {
     const credentials = await exportCredentials();
 
     expect(credentials.map(identity)).toEqual(EXPECTED);

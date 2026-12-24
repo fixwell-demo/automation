@@ -2,7 +2,7 @@
 # Builds the deployed image and runs deploy/compose.yml with it the way the server does, with
 # generated secrets and a network of its own in place of `edge`, then checks the result, including
 # signed inquiries through the intake workflow against the mock server of the stack, after the
-# first start and after a restart.
+# first start and after a restart, and the application database with its `reset` service.
 # Everything it creates is named automation-smoke..., apart from the image tag, and is removed.
 #
 # KEEP_IMAGE=1  keep the ghcr.io/fixwell-demo/automation:smoke tag
@@ -50,7 +50,7 @@ masked_logs() {
     sed -e "s/$postgres_password/***/g" -e "s/$db_password/***/g" \
       -e "s/$encryption_key/***/g" -e "s/$runners_token/***/g" \
       -e "s/$owner_password/***/g" -e "s/$inbound_secret/***/g" -e "s/$ops_secret/***/g" \
-      -e "s/$claude_key/***/g" -e "s/$hubspot_token/***/g" -e "s/$slack_token/***/g" \
+      -e "s/$app_db_password/***/g" -e "s/$claude_key/***/g" -e "s/$hubspot_token/***/g" -e "s/$slack_token/***/g" \
       -e 's/\$2[aby]\$[./A-Za-z0-9$]*/***/g'
 }
 
@@ -78,6 +78,7 @@ docker build -q -t "$image" -f deploy/Dockerfile . >/dev/null
 
 postgres_password=$(openssl rand -hex 24)
 db_password=$(openssl rand -hex 24)
+app_db_password=$(openssl rand -hex 24)
 encryption_key=$(openssl rand -hex 24)
 runners_token=$(openssl rand -hex 24)
 owner_password=$(openssl rand -hex 24)
@@ -102,6 +103,7 @@ OPS_APP_HMAC_SECRET=$ops_secret
 ANTHROPIC_API_KEY=$claude_key
 HUBSPOT_ACCESS_TOKEN=$hubspot_token
 SLACK_BOT_TOKEN=$slack_token
+APP_DB_PASSWORD=$app_db_password
 ENV
 )
 cp deploy/compose.yml "$tmp/compose.yml"
@@ -261,6 +263,60 @@ assert_no_page_on_bare_webhook_path() {
   step '/webhook/ is 404 and not the editor page'
 }
 
+# Runs in the n8n container, with the connection settings of the migrator. With `dirty` it changes
+# every table, for the reset to undo; then it prints the tables and what they hold.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+database_script='
+const { connect, settings } = require("/fixwell/migrate.cjs");
+const { Client } = require("/usr/local/lib/node_modules/n8n/node_modules/pg");
+(async () => {
+  const client = await connect(Client, settings(process.env), { timeoutMs: 10000 });
+  const column = async (text) => (await client.query(text)).rows.map((row) => row.v).join(",");
+  if (process.argv[1] === "dirty") {
+    await client.query("INSERT INTO processed_events (event_id) VALUES ($1)", ["smoke"]);
+    await client.query(
+      "INSERT INTO workflow_failures (workflow_name, execution_id, last_node, message) VALUES ($1, $1, $1, $1)",
+      ["smoke"],
+    );
+    await client.query("DELETE FROM intake_runs");
+  }
+  console.log([
+    await column(`SELECT tablename AS v FROM pg_tables WHERE tablename IN
+      ($$processed_events$$, $$intake_runs$$, $$workflow_failures$$) ORDER BY 1`),
+    await column("SELECT event_id AS v FROM processed_events ORDER BY 1"),
+    await column("SELECT event_ref AS v FROM intake_runs ORDER BY 1"),
+    await column("SELECT execution_id AS v FROM workflow_failures ORDER BY 1"),
+  ].join(" | "));
+  await client.end();
+})().catch((error) => {
+  console.log(error.message);
+  process.exit(1);
+});'
+
+database() {
+  compose exec -T automation node -e "$database_script" "$@"
+}
+
+assert_database_and_reset() {
+  tables=intake_runs,processed_events,workflow_failures
+  before=$(database dirty) || fail "the application database: $before"
+  [ "$before" = "$tables | smoke |  | smoke" ] || fail "unexpected application tables: $before"
+  step 'the three application tables exist'
+  services=$(compose ps -a --services)
+  if printf '%s\n' "$services" | grep -qx reset; then
+    fail 'up started the reset service'
+  fi
+  output=$(compose --profile reset run --rm -T reset 2>&1) || fail "reset failed: $output"
+  # shellcheck disable=SC2016 # JavaScript, not shell variables
+  rows=$(node -e '
+const list = (name, key) => require(`./db/fixtures/${name}.json`).map((row) => row[key]).sort().join(",");
+console.log(` | ${list("intake_runs", "event_ref")} | ${list("workflow_failures", "execution_id")}`);
+')
+  after=$(database) || fail "the application database: $after"
+  [ "$after" = "$tables | $rows" ] || fail "after the reset: $after"
+  step 'the reset service leaves exactly the fixture rows'
+}
+
 probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | head -n 1)
 [ -n "$probe_image" ] || fail 'no postgres image in deploy/compose.yml'
 
@@ -271,6 +327,7 @@ assert_intake_reaches_the_mock
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
 assert_no_page_on_bare_webhook_path
+assert_database_and_reset
 
 superuser=$(compose exec -T postgres psql -h 127.0.0.1 -U n8n -d n8n -Atc \
   'select rolsuper from pg_roles where rolname = current_user')

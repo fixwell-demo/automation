@@ -34,7 +34,7 @@ jobs:
       - run: >-
           shellcheck -x scripts/import-workflows.sh scripts/import-credentials.sh
           scripts/n8n/import-credentials-inner.sh scripts/deploy-smoke.sh scripts/lib/workflow-ids.sh
-          deploy/start.sh postgres/init-n8n-role.sh
+          scripts/migrate.sh scripts/reset-data.sh deploy/start.sh postgres/init-n8n-role.sh
       - name: Check the Compose file
         run: docker compose config -q
         # Dummy values: the file only has to parse, nothing is started.
@@ -49,6 +49,7 @@ jobs:
           ANTHROPIC_API_KEY: not-a-secret-ci-config-check
           HUBSPOT_ACCESS_TOKEN: not-a-secret-ci-config-check
           SLACK_BOT_TOKEN: not-a-secret-ci-config-check
+          APP_DB_PASSWORD: not-a-secret-ci-config-check
 
   unit:
     runs-on: ubuntu-24.04

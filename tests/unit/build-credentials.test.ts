@@ -8,7 +8,7 @@ interface Credential {
   id: string;
   name: string;
   type: string;
-  data: Record<string, string>;
+  data: Record<string, unknown>;
 }
 
 const { buildCredentials } = createRequire(import.meta.url)(
@@ -24,6 +24,7 @@ const ENV = {
   ANTHROPIC_API_KEY: 'value-of-claude',
   HUBSPOT_ACCESS_TOKEN: 'value-of-hubspot',
   SLACK_BOT_TOKEN: 'value-of-slack',
+  APP_DB_PASSWORD: 'value-of-app-db',
 };
 
 const LISTING = `fixwellCredHmacIn1 (crypto)
@@ -31,6 +32,7 @@ fixwellCredHmacOp1 (crypto)
 fixwellCredClaude1 (anthropicApi)
 fixwellCredHubspt1 (hubspotAppToken)
 fixwellCredSlack01 (slackApi)
+fixwellCredAppDb01 (postgres)
 `;
 
 describe('buildCredentials', () => {
@@ -65,6 +67,22 @@ describe('buildCredentials', () => {
         name: 'Slack bot',
         type: 'slackApi',
         data: { accessToken: 'value-of-slack' },
+      },
+      {
+        id: 'fixwellCredAppDb01',
+        name: 'Fixwell app database',
+        type: 'postgres',
+        data: {
+          host: 'postgres',
+          port: 5432,
+          database: 'fixwell',
+          user: 'fixwell_app',
+          password: 'value-of-app-db',
+          ssl: 'disable',
+          allowUnauthorizedCerts: false,
+          maxConnections: 5,
+          sshTunnel: false,
+        },
       },
     ]);
   });
@@ -109,7 +127,9 @@ describe('build-credentials.cjs as a script', () => {
       input: `bad value value-of-slack and ${Object.values(ENV).join(' ')}\n`,
     });
 
-    expect(output).toBe('bad value [masked] and [masked] [masked] [masked] [masked] [masked]\n');
+    expect(output).toBe(
+      'bad value [masked] and [masked] [masked] [masked] [masked] [masked] [masked]\n',
+    );
   });
 
   const masked = (secrets: Partial<typeof ENV>, input: string): string =>

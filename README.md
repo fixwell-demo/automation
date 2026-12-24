@@ -59,7 +59,8 @@ You need Docker with Compose, and Node 22.18 or newer.
    cp .env.example .env
    ```
 
-   Fill in `POSTGRES_PASSWORD`, `DB_POSTGRESDB_PASSWORD`, `N8N_ENCRYPTION_KEY` and
+   Fill in `POSTGRES_PASSWORD`, `DB_POSTGRESDB_PASSWORD`, `APP_DB_PASSWORD`,
+   `N8N_ENCRYPTION_KEY` and
    `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with `openssl rand -hex 24`.
 
    Also fill in the secrets of the services the workflows call: `INBOUND_HMAC_SECRET`,

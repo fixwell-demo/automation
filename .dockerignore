@@ -4,5 +4,9 @@
 !scripts/lib/workflow-ids.sh
 !scripts/n8n/build-credentials.cjs
 !scripts/n8n/import-credentials-inner.sh
+!scripts/n8n/migrate.cjs
+!scripts/n8n/reset.cjs
+!db/migrations/*.sql
+!db/fixtures/*.json
 !mocks/src/*.ts
 !workflows/*.json

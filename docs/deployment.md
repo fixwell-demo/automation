@@ -86,27 +86,29 @@ A push to `main` runs CI. When all test jobs pass:
 The server keeps them in the `.env` file of the project. A change takes effect at the next
 deploy.
 
-| Variable                           | What it is                          | How to generate it     |
-| ---------------------------------- | ----------------------------------- | ---------------------- |
-| `POSTGRES_PASSWORD`                | password of the Postgres superuser  | `openssl rand -hex 24` |
-| `DB_POSTGRESDB_PASSWORD`           | password of the `n8n` database role | `openssl rand -hex 24` |
-| `N8N_ENCRYPTION_KEY`               | encrypts the credentials n8n stores | `openssl rand -hex 24` |
-| `N8N_RUNNERS_AUTH_TOKEN`           | shared by n8n and the task runners  | `openssl rand -hex 24` |
-| `N8N_INSTANCE_OWNER_EMAIL`         | login of the owner account          | an email address       |
-| `N8N_INSTANCE_OWNER_PASSWORD_HASH` | bcrypt hash of the owner password   | `npm run owner:hash`   |
-| `INBOUND_HMAC_SECRET`              | signs inquiries from the website    | `openssl rand -hex 32` |
-| `OPS_APP_HMAC_SECRET`              | signs events to the operations app  | `openssl rand -hex 32` |
-| `ANTHROPIC_API_KEY`                | key for the Claude API              | a made-up value        |
-| `HUBSPOT_ACCESS_TOKEN`             | token of a HubSpot private app      | a made-up value        |
-| `SLACK_BOT_TOKEN`                  | token of the Slack bot              | a made-up value        |
+| Variable                           | What it is                                                                   | How to generate it     |
+| ---------------------------------- | ---------------------------------------------------------------------------- | ---------------------- |
+| `POSTGRES_PASSWORD`                | password of the Postgres superuser                                           | `openssl rand -hex 24` |
+| `DB_POSTGRESDB_PASSWORD`           | password of the `n8n` database role                                          | `openssl rand -hex 24` |
+| `APP_DB_PASSWORD`                  | password of the `fixwell_app` database role, owner of the application tables | `openssl rand -hex 24` |
+| `N8N_ENCRYPTION_KEY`               | encrypts the credentials n8n stores                                          | `openssl rand -hex 24` |
+| `N8N_RUNNERS_AUTH_TOKEN`           | shared by n8n and the task runners                                           | `openssl rand -hex 24` |
+| `N8N_INSTANCE_OWNER_EMAIL`         | login of the owner account                                                   | an email address       |
+| `N8N_INSTANCE_OWNER_PASSWORD_HASH` | bcrypt hash of the owner password                                            | `npm run owner:hash`   |
+| `INBOUND_HMAC_SECRET`              | signs inquiries from the website                                             | `openssl rand -hex 32` |
+| `OPS_APP_HMAC_SECRET`              | signs events to the operations app                                           | `openssl rand -hex 32` |
+| `ANTHROPIC_API_KEY`                | key for the Claude API                                                       | a made-up value        |
+| `HUBSPOT_ACCESS_TOKEN`             | token of a HubSpot private app                                               | a made-up value        |
+| `SLACK_BOT_TOKEN`                  | token of the Slack bot                                                       | a made-up value        |
 
-All eleven are required. Check that all eleven names are in `.env`, each with a value, before you
+All twelve are required. Check that all twelve names are in `.env`, each with a value, before you
 deploy: a missing one is hard to find afterwards.
 
 | Empty or missing         | What fails                                                               |
 | ------------------------ | ------------------------------------------------------------------------ |
 | `POSTGRES_PASSWORD`      | `postgres` on a new volume, which refuses to initialise; later `db-init` |
 | `DB_POSTGRESDB_PASSWORD` | `db-init`, with `DB_POSTGRESDB_PASSWORD is empty`                        |
+| `APP_DB_PASSWORD`        | `db-init`, with `APP_DB_PASSWORD is empty`                               |
 | any of the other nine    | `automation`, with `missing required variables:` and the names           |
 
 The message is in the log of that container only. A failed first deploy removes its

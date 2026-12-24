@@ -35,8 +35,16 @@ esac
 `;
 
 // Stands in for the builder the in-container import script runs from /fixwell; the script itself
-// is the real one. Its arguments, not its path, say what was asked.
+// is the real one. Its arguments, not its path, say what was asked. It also stands in for the
+// migrator that start.sh runs from its own directory.
 const NODE_STUB = `#!/bin/sh
+case "$1" in
+  */migrate.cjs)
+    printf 'migrate\\n' >>"$STUB_LOG"
+    [ "$STUB_MIGRATE_EXIT" = 0 ] || echo 'stub: cannot migrate' >&2
+    exit "$STUB_MIGRATE_EXIT"
+    ;;
+esac
 case "$2" in
   --list) echo 'stubCredential01 (stub)' ;;
   --mask) cat ;;
@@ -62,6 +70,7 @@ const REQUIRED = [
   'ANTHROPIC_API_KEY',
   'HUBSPOT_ACCESS_TOKEN',
   'SLACK_BOT_TOKEN',
+  'APP_DB_PASSWORD',
 ];
 
 const valueOf = (name: string): string => `value-of-${name}`;
@@ -86,6 +95,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
         FIXWELL_WORKFLOWS_DIR: workflows,
         FIXWELL_SERVER: join(directory, 'server'),
         STUB_LOG: log,
+        STUB_MIGRATE_EXIT: '0',
         STUB_CREDENTIALS_OUTPUT: 'stub: imported',
         STUB_CREDENTIALS_EXIT: '0',
         STUB_IMPORT_OUTPUT: 'stub: imported',
@@ -134,7 +144,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  it('imports the credentials, then publishes every workflow, then starts the server', async () => {
+  it('migrates, imports the credentials, publishes every workflow and starts the server', async () => {
     const result = await start();
 
     expect(result).toEqual({
@@ -144,6 +154,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     });
     // The server gets no arguments: the base entrypoint then starts n8n.
     expect(calls()).toEqual([
+      'migrate',
       IMPORT_CREDENTIALS,
       importCall(),
       publish(FIRST),
@@ -169,6 +180,15 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.stderr).toBe(`missing required variables: ${REQUIRED.join(' ')}\n`);
   });
 
+  it('imports nothing and starts no server when a migration fails', async () => {
+    const result = await start({ STUB_MIGRATE_EXIT: '1' });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('stub: cannot migrate');
+    expect(result.stderr).toContain('migrating the application database failed');
+    expect(calls()).toEqual(['migrate']);
+  });
+
   // Without it n8n cannot encrypt on a database that no server has started on.
   it('turns key rotation off for the credentials import and for nothing else', async () => {
     await start();
@@ -185,7 +205,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('stub: no database');
     expect(result.stderr).toContain('importing the credentials failed');
-    expect(calls()).toEqual([IMPORT_CREDENTIALS]);
+    expect(calls()).toEqual(['migrate', IMPORT_CREDENTIALS]);
   });
 
   it('never starts the server when the import fails', async () => {
@@ -194,7 +214,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('import failed');
     expect(result.stderr).toContain('stub: cannot parse');
-    expect(calls()).toEqual([IMPORT_CREDENTIALS, importCall()]);
+    expect(calls()).toEqual(['migrate', IMPORT_CREDENTIALS, importCall()]);
   });
 
   it('names the id that could not be published', async () => {
@@ -202,7 +222,13 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
 
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain(`publishing ${SECOND} failed`);
-    expect(calls()).toEqual([IMPORT_CREDENTIALS, importCall(), publish(FIRST), publish(SECOND)]);
+    expect(calls()).toEqual([
+      'migrate',
+      IMPORT_CREDENTIALS,
+      importCall(),
+      publish(FIRST),
+      publish(SECOND),
+    ]);
   });
 
   it('never starts the server when an id is not active', async () => {

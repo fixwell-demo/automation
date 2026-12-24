@@ -49,6 +49,7 @@ const SECRET_VARIABLES = [
   'ANTHROPIC_API_KEY',
   'HUBSPOT_ACCESS_TOKEN',
   'SLACK_BOT_TOKEN',
+  'APP_DB_PASSWORD',
 ];
 
 /** Masks the secrets of `env`, and any `others`, in text that may end up in the test output. */
@@ -82,6 +83,7 @@ export async function createStack(): Promise<Stack> {
       ANTHROPIC_API_KEY: secret(),
       HUBSPOT_ACCESS_TOKEN: secret(),
       SLACK_BOT_TOKEN: secret(),
+      APP_DB_PASSWORD: secret(),
     },
     n8nUrl: N8N_URL,
     mocksUrl: MOCKS_URL,

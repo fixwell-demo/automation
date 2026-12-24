@@ -27,11 +27,14 @@ n8n's port and the task broker port directly. Both require a login or a token, a
 webhooks, the health check and whatever else n8n serves without one.
 
 At every start the `automation` container creates the n8n credentials from its environment,
-imports the workflows in its image and publishes them, and only then starts n8n. The credentials
-are encrypted with `N8N_ENCRYPTION_KEY` itself: the data key that n8n 3.7.6 otherwise uses does
-not exist before the server has started once, so `deploy/start.sh` turns key rotation off for
-that one command. A workflow edited in the deployed editor is overwritten at the next
-start.
+imports the workflows in its image and publishes them, and only then starts n8n. A workflow edited
+in the deployed editor is overwritten at the next start. The same holds for the five credentials:
+they are rebuilt from `.env` at every start.
+
+At every start the credentials are written with the instance encryption key
+(`N8N_ENCRYPTION_KEY`), in n8n's older storage format: the import runs before the server, and n8n
+creates its data key only when the server starts. n8n reads both formats. These five credentials
+are therefore not covered by n8n's key rotation, and are replaced from `.env` at each start anyway.
 
 Removing a workflow file from the repository does not retire the workflow in production: the
 import only adds and publishes. Unpublish or archive it in the editor as well.
@@ -44,8 +47,12 @@ failure handling.
 Mocked: the Claude API, HubSpot, Slack and the operations app are answered by the bundled mock
 server (`egress`) on the project's private network, with fixed answers. No real account is
 connected, and the workflow sends nothing beyond that server, so no inquiry leaves the machine.
-The mock keeps the last 200 requests it received in memory, including their headers, and is not
-reachable from outside the project's network.
+The mock keeps the last 200 requests it received, with their headers and bodies, in memory only.
+It therefore holds the sender's name, email address and message in clear. It is not reachable from
+outside the project's network.
+
+Failed executions keep the inquiry in clear in n8n's database for up to 168 hours
+(`EXECUTIONS_DATA_MAX_AGE` in `deploy/compose.yml`).
 
 When real accounts exist, `egress` has to be replaced by a forwarding proxy with the same name.
 
@@ -93,7 +100,19 @@ deploy.
 | `HUBSPOT_ACCESS_TOKEN`             | token of a HubSpot private app      | a made-up value        |
 | `SLACK_BOT_TOKEN`                  | token of the Slack bot              | a made-up value        |
 
-All eleven are required: the `automation` container names the missing ones and does not start.
+All eleven are required. Check that all eleven names are in `.env`, each with a value, before you
+deploy: a missing one is hard to find afterwards.
+
+| Empty or missing         | What fails                                                               |
+| ------------------------ | ------------------------------------------------------------------------ |
+| `POSTGRES_PASSWORD`      | `postgres` on a new volume, which refuses to initialise; later `db-init` |
+| `DB_POSTGRESDB_PASSWORD` | `db-init`, with `DB_POSTGRESDB_PASSWORD is empty`                        |
+| any of the other nine    | `automation`, with `missing required variables:` and the names           |
+
+The message is in the log of that container only. A failed deploy removes or replaces the failed
+containers, and their logs with them. The job log, which is public, only says that the new version
+did not become healthy, and the server's journal holds what Docker Compose printed, not what the
+containers logged.
 
 `INBOUND_HMAC_SECRET` is a long random value shared only with the website, and
 `OPS_APP_HMAC_SECRET` one shared only with the operations app. While the mock server stands in
@@ -121,11 +140,12 @@ npm run deploy:smoke
 ```
 
 It needs Docker with Compose. It builds the image and starts `deploy/compose.yml` with generated
-secrets and a network of its own. It waits for both webhooks, sends one signed inquiry and checks
+secrets and a network of its own. It waits for both webhooks, sends a signed inquiry and checks
 that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
-requests. It also checks the database role, the container users, that no port is published and
+requests for it. It also checks the database role, the container users, that no port is published and
 that `egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n,
-and removes everything again. Set `KEEP_IMAGE=1` to keep the built image.
+sends a second signed inquiry with the same checks, and removes everything again. It prints how
+long each start took, to compare with the 180 seconds the server waits. Set `KEEP_IMAGE=1` to keep the built image.
 
 ## Reaching the editor
 
@@ -143,5 +163,19 @@ container can change at a deploy.
 
 ## Nightly reset
 
-The server can run a `reset` service every night. There is none yet, because the stack holds no
-application data to restore.
+The server can run a `reset` service every night. There is none yet. What the stack stores from
+inquiries is:
+
+- failed executions in n8n's database, with the inquiry in clear, until pruned;
+- the duplicate-check history: the event ids already accepted;
+- the mock server's list of its last 200 requests, in memory, gone when `egress` restarts.
+
+## Operating notes
+
+- n8n buffers up to 20 MiB of ordinary `multipart/form-data` fields per request before the
+  signature check. The server's policy allows no body-size middleware on the project's router, so
+  a cap on the request size for this route has to come from the proxy's global configuration or
+  from the CDN in front of it.
+- If the deployment is rolled back to a version without the intake, the intake workflow stays
+  published in the database while the `egress` service is gone. Unpublish it by hand in the
+  editor: otherwise inquiries are accepted and then fail.

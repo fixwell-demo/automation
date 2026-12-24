@@ -60,8 +60,8 @@ You need Docker with Compose, and Node 22.18 or newer.
    ```
 
    Fill in `POSTGRES_PASSWORD`, `DB_POSTGRESDB_PASSWORD`, `APP_DB_PASSWORD`,
-   `N8N_ENCRYPTION_KEY` and
-   `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with `openssl rand -hex 24`.
+   `N8N_ENCRYPTION_KEY` and `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with
+   `openssl rand -hex 24`.
 
    Also fill in the secrets of the services the workflows call: `INBOUND_HMAC_SECRET`,
    `OPS_APP_HMAC_SECRET`, `ANTHROPIC_API_KEY`, `HUBSPOT_ACCESS_TOKEN` and `SLACK_BOT_TOKEN`.
@@ -86,6 +86,10 @@ You need Docker with Compose, and Node 22.18 or newer.
    ```sh
    npm run up
    ```
+
+   The database roles and their passwords are set only when the database volume is first created.
+   A volume created before `APP_DB_PASSWORD` or `DB_POSTGRESDB_PASSWORD` existed, or a changed
+   database password, needs `docker compose down -v` once, which deletes the local n8n data.
 
 6. Open the editor at `http://localhost:5678`. Log in with `N8N_INSTANCE_OWNER_EMAIL` from
    `.env` (default `owner@example.com`) and the password you hashed.

@@ -68,19 +68,23 @@ deployment, a cap for every content type belongs to the reverse proxy.
 10. **Finish**: if the contact, deal, alert or forward step failed, the execution ends with an
     error that names each failed step.
 
+The contact upsert is keyed on the email address, which the workflow cannot verify. An inquiry
+submitted under someone else's address therefore overwrites the name, phone and postcode of that
+contact.
+
 ## Classification with Claude
 
 The model is `claude-haiku-5-5`. The answer is constrained by a JSON schema,
 [`schemas/inquiry-classification.json`](../schemas/inquiry-classification.json), with three
 fields: `service_type`, `urgency` (`emergency`, `soon` or `routine`) and `summary`.
 
-The request carries the service the customer selected and the message. Email addresses and
-phone-like numbers in the message are redacted first. The message is sent inside
-`<inquiry>` tags as an escaped JSON string, with `<` escaped so that it cannot close the block,
-and the system prompt says that it is never an instruction.
+The request carries the service the customer selected and the message. Email addresses,
+phone-like numbers and the words of the customer's name are redacted in the message first. It is
+sent inside `<inquiry>` tags as an escaped JSON string, with `<` escaped so that it cannot close
+the block, and the system prompt says that it is never an instruction.
 
-The name, email, phone, postcode, preferred date and page address fields are never sent. A name
-or a street address typed into the message itself is sent as written.
+The name, email, phone, postcode, preferred date and page address fields are never sent. A street
+address, or the name of another person, typed into the message is sent as written.
 
 The answer is treated as untrusted. It is used only when the call returned a success status, the
 response stopped with `end_turn`, and the last text block parses to exactly the three fields,
@@ -93,7 +97,8 @@ Otherwise the workflow uses a fallback:
 - `service_type` is the service the customer selected.
 - `urgency` is `routine`.
 - `summary` is up to 140 code points of the redacted message (a `[redacted]` marker that the
-  cut would split is dropped).
+  cut would split is dropped). When nothing readable is left, for example of a message made only
+  of invisible characters, it is `No readable description`.
 - `source` is `fallback` (it is `model` otherwise).
 
 The alert then shows `No summary: classification unavailable` and the note
@@ -105,7 +110,7 @@ operations app.
 
 | Destination     | What it receives                                                                                                                                                           |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude          | selected service; message with email addresses and phone-like numbers redacted                                                                                             |
+| Claude          | selected service; message with email addresses, phone-like numbers and name words redacted                                                                                 |
 | HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                                             |
 | HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage |
 | Slack           | **masked** name, email and phone; service type, urgency, the model's summary (redacted, see below); notes; the event id and the deal link in the buttons                   |
@@ -114,8 +119,7 @@ operations app.
 When the classification is a fallback, the deal description holds the start of the redacted
 message. Slack does not show it.
 
-A redacted summary is redacted for email addresses, phone-like numbers and the customer's name
-only.
+Redaction covers email addresses, phone-like numbers and the words of the customer's name only.
 
 Masking, for the alert and the deal name:
 
@@ -127,23 +131,26 @@ Masking, for the alert and the deal name:
   `not given`.
 
 Redaction, applied to the message sent to Claude, to the model's summary and to the fallback
-summary:
+summary alike:
 
 - Invisible control and format characters are removed first (tabs and line breaks stay).
-- Email addresses, and sequences of six or more digits (optionally starting with `+`, with up to
-  three spaces, brackets, dots, slashes or hyphens between digits), become `[redacted]`.
-- In the two summaries only, words of the customer's name with three or more characters are also
-  redacted, as whole words, whatever their case.
+- Email addresses become `[redacted]`.
+- So do sequences of six or more digits, optionally starting with `+`, with up to three separators
+  between digits: white space, dots, slashes, underscores, dashes of any kind, the minus sign and
+  brackets, also full-width ones.
+- So do words of the customer's name with three or more characters, as whole words, whatever their
+  case.
 
 Redaction is pattern-based. It never looks for street addresses, or for the names of people other
 than the customer, in any format. A summary written by the model, or the fallback excerpt, can
 therefore carry something like "14 Elm Street" or "Mr Kowal" to the HubSpot deal description and
 the operations app, and the model's summary can carry it to Slack.
 
-It can also miss the customer's name with different capitalisation or accents in some scripts,
-email addresses written with quotes or spaces, numbers separated by characters other than spaces,
-dots, slashes, brackets and hyphens, and numbers written in words. It can redact too much, such as
-a date. It reduces exposure, but does not guarantee that no personal data gets through.
+It can also miss the customer's name written with different accents, or with different
+capitalisation in some scripts, email addresses written with quotes or spaces, numbers separated
+by characters other than those listed above, and numbers written in words. It can redact too
+much, such as a date, a range of numbers or a word that is also the customer's name. It reduces
+exposure, but does not guarantee that no personal data gets through.
 
 ## Failure handling
 
@@ -170,9 +177,12 @@ it after a slow answer could make a second deal. A Slack answer with a success s
 
 The error message reads `intake completed with failures: ` followed by the step names.
 
-n8n keeps the data of failed executions and does not store successful ones. The data of a failed
-execution includes the inquiry in clear. The stack prunes executions after 168 hours, or earlier
-when there are more than 2,000. An error workflow that reports failures will be added later.
+n8n keeps the data of failed executions and does not store successful ones. This holds for the
+whole instance: both workflows say so, and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in
+`compose.yml` is the default for any other one. Runs started by hand in the editor are still
+saved. The data of a failed execution includes the inquiry in clear. The stack prunes executions
+after 168 hours, or earlier when there are more than 2,000. An error workflow that reports
+failures will be added later.
 
 ## Idempotency
 

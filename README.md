@@ -20,16 +20,16 @@ each part.
 
 ## Demonstrated features
 
-| Feature                                                        | Status                            |
-| -------------------------------------------------------------- | --------------------------------- |
-| Self-hosted n8n with workflows as code and an automated import | built, runs locally               |
-| Inquiry intake with masking and AI classification in n8n       | built, runs locally against mocks |
-| HubSpot contacts and deals created from inquiries              | built, runs locally against mocks |
-| Slack alerts with action buttons                               | built, runs locally against mocks |
-| Google Sheets and Gmail steps                                  | planned                           |
-| Inbound email processed over IMAP                              | planned                           |
-| Sending domain with SPF, DKIM and DMARC                        | planned                           |
-| Error workflow, retries and a tested failure path              | planned                           |
+| Feature                                                        | Status                                                                                           |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Self-hosted n8n with workflows as code and an automated import | built, runs locally                                                                              |
+| Inquiry intake with masking and AI classification in n8n       | built, runs locally against mocks                                                                |
+| HubSpot contacts and deals created from inquiries              | built, runs locally against mocks                                                                |
+| Slack alerts with action buttons                               | alert with buttons built, runs locally against mocks; handling the Acknowledge action is planned |
+| Google Sheets and Gmail steps                                  | planned                                                                                          |
+| Inbound email processed over IMAP                              | planned                                                                                          |
+| Sending domain with SPF, DKIM and DMARC                        | planned                                                                                          |
+| Error workflow, retries and a tested failure path              | planned                                                                                          |
 
 Nothing is deployed yet. `showcase.yml` lists each feature and, once it is live, its
 address, how to try it, and where its source and tests are.

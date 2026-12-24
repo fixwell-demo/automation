@@ -35,6 +35,7 @@ const TABLES = [
       'failed_steps',
       'duration_ms',
       'result',
+      'channel',
     ],
   },
   {

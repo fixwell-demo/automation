@@ -20,6 +20,7 @@ export interface IntakeRun {
   failed_steps: string;
   duration_ms: number;
   result: string;
+  channel: string;
 }
 
 export interface ProcessedEvent {
@@ -121,6 +122,7 @@ export function insertIntakeRuns(...changes: Partial<Omit<IntakeRun, 'id'>>[]): 
       failed_steps: '',
       duration_ms: 1,
       result: 'ok',
+      channel: 'form',
       ...change,
     })),
   );

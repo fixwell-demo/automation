@@ -192,7 +192,8 @@ fetch(`http://automation:5678/webhook/runs?skill=${process.argv[1]}`, {
 
 # Checks such a line. `refusal` takes the expected "<status> <body>". Everything else expects the
 # list: `run` also the successful run of a smoke inquiry at the given time (the list names no event),
-# `fixtures` also exactly the demo rows. The body is public, so it may be printed.
+# `fixtures` also exactly the demo rows, `email-fixtures` exactly the two of them that came in as
+# email, as the email skill words them. The body is public, so it may be printed.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 run_log_check='
 const [wanted, value] = process.argv.slice(1);
@@ -217,15 +218,23 @@ if (wanted === "run") {
   );
   if (!found) fail(`the run of ${value} is not listed`);
 }
-if (wanted === "fixtures") {
-  const fixtures = require("./db/fixtures/intake_runs.json")
-    .sort((a, b) => a.minutes_ago - b.minutes_ago)
-    .map((row) => [
-      `${row.service_type} inquiry from ${row.masked_name} (${row.masked_email})`,
-      `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`,
+if (wanted === "fixtures" || wanted === "email-fixtures") {
+  const email = wanted === "email-fixtures";
+  const outcome = (ok) => (ok === null ? "skipped" : ok ? "ok" : "failed");
+  const rows = require("./db/fixtures/intake_runs.json")
+    .filter((row) => !email || row.channel === "email")
+    .sort((a, b) => a.minutes_ago - b.minutes_ago);
+  if (email && rows.length !== 2) fail("not two email demo rows");
+  const fixtures = rows.map((row) => {
+    const classified = `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`;
+    const crm = `contact ${outcome(row.contact_ok)}, deal ${outcome(row.deal_ok)}`;
+    return [
+      `${email ? "email" : row.service_type} inquiry from ${row.masked_name} (${row.masked_email})`,
+      email ? `${classified}; ${crm}; alert ${row.slack_ok ? "posted" : "failed"}` : classified,
       row.duration_ms,
       row.result,
-    ]);
+    ];
+  });
   const listed = runs.map((run) => [run.input, run.output, run.duration_ms, run.result]);
   if (JSON.stringify(listed) !== JSON.stringify(fixtures)) fail("not the demo rows");
 }'
@@ -469,6 +478,8 @@ console.log(` | ${list("intake_runs", "event_ref")} | ${list("workflow_failures"
   step 'the reset service leaves exactly the fixture rows'
   wait_for_run_log n8n-ai-inquiry-triage fixtures
   step 'the run log is back to the fixture runs'
+  wait_for_run_log inbound-email-imap email-fixtures
+  step 'the run log shows the two email runs of the fixtures on their own'
 }
 
 probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | head -n 1)

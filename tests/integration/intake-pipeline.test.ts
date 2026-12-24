@@ -312,6 +312,14 @@ describe('an inquiry when every service answers', () => {
     });
   });
 
+  it('is recorded as one of the form', async () => {
+    const run = await triage();
+    const ref = run.event.id.slice(0, 8);
+
+    await expect.poll(() => intakeRuns(ref), { timeout: 30_000 }).toHaveLength(1);
+    expect((await intakeRuns(ref))[0]).toMatchObject({ channel: 'form', forward_ok: true });
+  });
+
   it('is listed as running until the last call has been answered', async () => {
     await program({ service: 'ops-app', path: OPS_APP, status: 202, delayMs: 2000 });
     expect((await postInquiry(inquiry('valid-plumbing'), { keepId: true })).status).toBe(202);

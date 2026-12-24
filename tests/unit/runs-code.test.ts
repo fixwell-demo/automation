@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 interface Check {
-  route: 'intake' | 'failures' | 'invalid' | 'unknown';
+  route: 'intake' | 'email' | 'failures' | 'invalid' | 'unknown';
   skill?: string;
 }
 
@@ -49,6 +49,9 @@ function runsOf(skill: string, rows: object[]): Run[] {
 
 const INTAKE_SKILLS = ['n8n-ai-inquiry-triage', 'hubspot-crm-integration', 'slack-integration'];
 const ERRORS = 'workflow-error-handling';
+const EMAIL = 'inbound-email-imap';
+// Every skill that shows runs of the intake.
+const RUN_SKILLS = [...INTAKE_SKILLS, EMAIL];
 const AT = '2026-12-24T10:00:00.000Z';
 
 const intakeRow = {
@@ -75,6 +78,10 @@ const failureRow = {
 describe('which requests are served', () => {
   it.each(INTAKE_SKILLS)('reads the intake runs for %s', (skill) => {
     expect(checkSkill({ skill })).toEqual({ route: 'intake', skill });
+  });
+
+  it('reads the email runs for the inbound email skill', () => {
+    expect(checkSkill({ skill: EMAIL })).toEqual({ route: 'email', skill: EMAIL });
   });
 
   it('reads the failures for the error handling skill', () => {
@@ -123,6 +130,24 @@ describe('what a run says', () => {
     ['slack-integration', 'alert posted'],
   ])('for %s', (skill, output) => {
     expect(runsOf(skill, [intakeRow])).toEqual([{ ...common, input, output }]);
+  });
+
+  it.each([
+    [{}, 'classified plumbing, soon (model); contact ok, deal ok; alert posted'],
+    [
+      { classification_source: 'fallback', contact_ok: false, deal_ok: null, slack_ok: null },
+      'classified plumbing, soon (fallback); contact failed, deal skipped; alert failed',
+    ],
+  ])('for an email (%o)', (change, output) => {
+    expect(runsOf(EMAIL, [{ ...intakeRow, ...change }])).toEqual([
+      { ...common, input: 'email inquiry from Dana R. (d***@example.com)', output },
+    ]);
+  });
+
+  it('withholds the domain of an email sender', () => {
+    const [run] = runsOf(EMAIL, [{ ...intakeRow, masked_email: 'd***@example.org' }]);
+
+    expect(run?.input).toBe('email inquiry from Dana R. (d***@***)');
   });
 
   it.each([
@@ -193,6 +218,7 @@ describe('a row that does not look masked', () => {
         'plumbing inquiry from Dana R. (d***@example.com)',
       ]);
     }
+    expect(runsOf(EMAIL, [{ ...intakeRow, ...change }, intakeRow])).toHaveLength(1);
   });
 
   it.each([
@@ -304,7 +330,7 @@ describe('the response', () => {
     expect(runsOf('slack-integration', rows).map((run) => run.duration_ms)).toEqual([3, 1, 2]);
   });
 
-  it.each([...INTAKE_SKILLS, ERRORS])('takes nothing else from a row for %s', (skill) => {
+  it.each([...RUN_SKILLS, ERRORS])('takes nothing else from a row for %s', (skill) => {
     const extra = {
       id: 'secret-id',
       event_ref: 'secret-ref',
@@ -336,11 +362,23 @@ describe('the statements', () => {
   ).flatMap(({ parameters }) => (parameters.query === undefined ? [] : [parameters]));
 
   it('are fixed text that takes nothing from the request', () => {
-    expect(queries).toHaveLength(2);
+    expect(queries).toHaveLength(3);
     for (const { query, options } of queries) {
       expect(query).not.toMatch(/^=|\{\{|\$\d/);
       expect(options).not.toHaveProperty('queryReplacement');
       expect(query).toMatch(/^SELECT .* ORDER BY at DESC, id DESC LIMIT 50\) AS latest$/);
     }
+  });
+
+  it('differ for email runs in the channel alone', () => {
+    const queryOf = (name: string): string =>
+      (nodes.find((node) => node.name === name)?.parameters as { query?: string }).query ?? '';
+
+    expect(queryOf('Read email runs')).toBe(
+      queryOf('Read intake runs').replace(
+        'FROM intake_runs ORDER BY',
+        "FROM intake_runs WHERE channel = 'email' ORDER BY",
+      ),
+    );
   });
 });

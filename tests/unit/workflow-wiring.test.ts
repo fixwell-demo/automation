@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 interface Node {
   name: string;
   type: string;
+  typeVersion?: number;
   onError?: string;
   disabled?: boolean;
   parameters: { conditions?: { combinator: string; conditions: Condition[] } };
@@ -19,7 +20,7 @@ interface Condition {
 interface Workflow {
   nodes: Node[];
   connections: Record<string, { main: { node: string }[][] } | undefined>;
-  settings: { errorWorkflow?: string };
+  settings: { errorWorkflow?: string; callerPolicy?: string; callerIds?: string };
 }
 
 const workflow = (file: string): Workflow =>
@@ -128,6 +129,39 @@ describe('the front of the inquiry intake', () => {
   });
 });
 
+describe('the entry of the mailbox workflow', () => {
+  const intake = workflow('inquiry-intake');
+  const TRIGGER = 'From the mailbox workflow';
+
+  it('takes what it is sent to "Mask", behind the gate', () => {
+    expect(nodeNamed(intake, TRIGGER)).toMatchObject({
+      type: 'n8n-nodes-base.executeWorkflowTrigger',
+      typeVersion: 1.1,
+      parameters: { inputSource: 'passthrough' },
+    });
+    expect(outputs(intake, TRIGGER)).toEqual([['Mask']]);
+    const feeding = Object.keys(intake.connections).filter((name) =>
+      outputs(intake, name).flat().includes('Mask'),
+    );
+    expect(feeding.sort()).toEqual([TRIGGER, 'Respond 202']);
+  });
+
+  it('is open to the mailbox workflow only', () => {
+    expect(intake.settings).toMatchObject({
+      callerPolicy: 'workflowsFromAList',
+      callerIds: 'fixwellMailbox001',
+    });
+  });
+
+  it('forwards to the ops app, or goes straight to "Finish"', () => {
+    const decision = 'Forward to the ops app?';
+
+    expect(nodeNamed(intake, decision)?.type).toBe('n8n-nodes-base.if');
+    expect(outputs(intake, 'Check Slack answer')).toEqual([[decision]]);
+    expect(outputs(intake, decision)).toEqual([['Build event'], ['Finish']]);
+  });
+});
+
 describe('what the error workflow depends on', () => {
   it.each(['inquiry-intake', 'runs'])('is named as the error workflow of %s', (file) => {
     expect(workflow(file).settings.errorWorkflow).toBe('fixwellErrors0001');
@@ -149,10 +183,13 @@ describe('what the error workflow depends on', () => {
 describe('the run log when a Code node fails', () => {
   const runs = workflow('runs');
 
-  it.each(['Check skill', 'Format'])('answers 503 from "%s"', (name) => {
-    expect(nodeNamed(runs, name)?.onError).toBe('continueErrorOutput');
-    expect(outputs(runs, name)[1]).toEqual(['Respond 503']);
-  });
+  it.each(['Check skill', 'Format', 'Read intake runs', 'Read email runs', 'Read failures'])(
+    'answers 503 from "%s"',
+    (name) => {
+      expect(nodeNamed(runs, name)?.onError).toBe('continueErrorOutput');
+      expect(outputs(runs, name)[1]).toEqual(['Respond 503']);
+    },
+  );
 });
 
 describe('the health workflow', () => {

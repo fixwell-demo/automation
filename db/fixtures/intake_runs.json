@@ -13,7 +13,25 @@
     "forward_ok": true,
     "failed_steps": "",
     "duration_ms": 2140,
-    "result": "ok"
+    "result": "ok",
+    "channel": "form"
+  },
+  {
+    "minutes_ago": 30,
+    "event_ref": "c8a71f3d",
+    "service_type": "plumbing",
+    "urgency": "soon",
+    "classification_source": "model",
+    "masked_name": "Hana S.",
+    "masked_email": "h***@example.com",
+    "contact_ok": true,
+    "deal_ok": true,
+    "slack_ok": true,
+    "forward_ok": null,
+    "failed_steps": "",
+    "duration_ms": 1980,
+    "result": "ok",
+    "channel": "email"
   },
   {
     "minutes_ago": 47,
@@ -29,7 +47,8 @@
     "forward_ok": true,
     "failed_steps": "",
     "duration_ms": 1875,
-    "result": "ok"
+    "result": "ok",
+    "channel": "form"
   },
   {
     "minutes_ago": 95,
@@ -45,7 +64,25 @@
     "forward_ok": true,
     "failed_steps": "",
     "duration_ms": 1622,
-    "result": "ok"
+    "result": "ok",
+    "channel": "form"
+  },
+  {
+    "minutes_ago": 140,
+    "event_ref": "5be09a26",
+    "service_type": "other",
+    "urgency": "routine",
+    "classification_source": "fallback",
+    "masked_name": "Felix D.",
+    "masked_email": "f***@example.com",
+    "contact_ok": true,
+    "deal_ok": true,
+    "slack_ok": true,
+    "forward_ok": null,
+    "failed_steps": "",
+    "duration_ms": 6210,
+    "result": "ok",
+    "channel": "email"
   },
   {
     "minutes_ago": 180,
@@ -61,7 +98,8 @@
     "forward_ok": true,
     "failed_steps": "",
     "duration_ms": 6480,
-    "result": "ok"
+    "result": "ok",
+    "channel": "form"
   },
   {
     "minutes_ago": 260,
@@ -77,7 +115,8 @@
     "forward_ok": false,
     "failed_steps": "ops_app",
     "duration_ms": 7420,
-    "result": "error"
+    "result": "error",
+    "channel": "form"
   },
   {
     "minutes_ago": 320,
@@ -93,6 +132,7 @@
     "forward_ok": true,
     "failed_steps": "hubspot_deal",
     "duration_ms": 9310,
-    "result": "error"
+    "result": "error",
+    "channel": "form"
   }
 ]

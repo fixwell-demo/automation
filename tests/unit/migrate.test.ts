@@ -403,6 +403,7 @@ describe('reset', () => {
     failed_steps: 'forward',
     duration_ms: 1200,
     result: 'error',
+    channel: 'form',
   };
 
   const FAILURE = {
@@ -493,13 +494,21 @@ describe('reset', () => {
   });
 
   // The committed demo data: what a visitor of the run log sees after a reset.
-  it('has six masked runs covering the trades, results and sources, and two failures', () => {
+  it('has eight masked runs covering the trades, results, sources and channels, and two failures', () => {
     const read = (name: string): Record<string, string>[] =>
       JSON.parse(readFileSync(join(ROOT, 'db/fixtures', name), 'utf8')) as Record<string, string>[];
     const runs = read('intake_runs.json');
     const values = (key: string): Set<string | undefined> => new Set(runs.map((run) => run[key]));
 
-    expect(runs).toHaveLength(6);
+    expect(runs).toHaveLength(8);
+    expect(runs.filter((run) => run['channel'] === 'email')).toHaveLength(2);
+    expect(runs.filter((run) => run['channel'] === 'form')).toHaveLength(6);
+    expect(
+      runs
+        .filter((run) => run['channel'] === 'email')
+        .map((run) => run['classification_source'])
+        .sort(),
+    ).toEqual(['fallback', 'model']);
     expect([...values('service_type')]).toEqual(
       expect.arrayContaining(['plumbing', 'electrical', 'cleaning', 'appliance-repair']),
     );
@@ -536,7 +545,16 @@ describe('reset', () => {
       expect(steps.includes('hubspot_contact') && steps.includes('hubspot_deal')).toBe(false);
       expect(run['deal_ok'] === null).toBe(run['contact_ok'] === false);
       expect(run['slack_ok']).toBe(!steps.includes('slack'));
-      expect(run['forward_ok']).toBe(!steps.includes('ops_app'));
+      expect(['form', 'email']).toContain(run['channel']);
+      // An email is not forwarded to the ops app.
+      if (run['channel'] === 'email') {
+        expect(run['forward_ok']).toBeNull();
+        expect(steps).not.toContain('ops_app');
+        // It comes without a selected service.
+        if (run['classification_source'] === 'fallback') expect(run['service_type']).toBe('other');
+      } else {
+        expect(run['forward_ok']).toBe(!steps.includes('ops_app'));
+      }
       expect(run['result']).toBe(steps.length === 0 ? 'ok' : 'error');
       // "Read classification" never gives a fallback another urgency.
       if (run['classification_source'] === 'fallback') expect(run['urgency']).toBe('routine');

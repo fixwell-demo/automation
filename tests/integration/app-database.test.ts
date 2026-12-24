@@ -58,8 +58,10 @@ describe('application database', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
       run("failed_steps text not-null ''::text"),
       run('duration_ms integer not-null'),
       run('result text not-null'),
+      run("channel text not-null 'form'::text"),
       'processed_events event_id text not-null',
       'processed_events first_seen_at timestamp with time zone not-null now()',
+      "processed_events channel text not-null 'form'::text",
       failure("id bigint not-null nextval('workflow_failures_id_seq'::regclass)"),
       failure(at),
       failure('workflow_name text not-null'),
@@ -80,10 +82,13 @@ describe('application database', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
       SELECT indexdef FROM pg_indexes
       WHERE schemaname = 'public' AND indexname LIKE '%\\_at\\_idx' ORDER BY 1`);
 
+    const channel = "CHECK ((channel = ANY (ARRAY['form'::text, 'email'::text])))";
     expect(constraints).toEqual([
+      `intake_runs ${channel}`,
       'intake_runs CHECK ((duration_ms >= 0))',
       "intake_runs CHECK ((result = ANY (ARRAY['ok'::text, 'error'::text])))",
       'intake_runs PRIMARY KEY (id)',
+      `processed_events ${channel}`,
       'processed_events PRIMARY KEY (event_id)',
       'workflow_failures PRIMARY KEY (id)',
     ]);
@@ -126,6 +131,7 @@ describe('application database', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
     expect(before.map((line) => line.split('|')[0])).toEqual([
       '001_application_tables.sql',
       '002_app_role_timeouts.sql',
+      '003_channel.sql',
     ]);
   });
 
@@ -144,7 +150,7 @@ describe('application database', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
       // The age in whole minutes, which the few seconds since the reset do not change.
       await lines(`
         SELECT concat_ws(' ', id, floor(extract(epoch FROM now() - at) / 60), event_ref,
-          service_type, result)
+          service_type, result, channel)
         FROM intake_runs ORDER BY id`),
       await lines(`
         SELECT concat_ws(' ', id, floor(extract(epoch FROM now() - at) / 60), execution_id)
@@ -153,8 +159,9 @@ describe('application database', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
     const expected = [
       [],
       fixture('intake_runs').map((row, index) =>
-        [index + 1, row['minutes_ago'], row['event_ref'], row['service_type'], row['result']].join(
-          ' ',
+        ['minutes_ago', 'event_ref', 'service_type', 'result', 'channel'].reduce(
+          (line, key) => `${line} ${String(row[key])}`,
+          String(index + 1),
         ),
       ),
       fixture('workflow_failures').map((row, index) =>

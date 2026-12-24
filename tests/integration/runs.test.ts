@@ -49,7 +49,8 @@ const TRIAGE = 'n8n-ai-inquiry-triage';
 const HUBSPOT = 'hubspot-crm-integration';
 const SLACK = 'slack-integration';
 const ERRORS = 'workflow-error-handling';
-const SKILLS = [TRIAGE, HUBSPOT, SLACK, ERRORS];
+const EMAIL = 'inbound-email-imap';
+const SKILLS = [TRIAGE, HUBSPOT, SLACK, ERRORS, EMAIL];
 
 const validate = validator(new URL('../../contracts/runs.schema.json', import.meta.url).pathname);
 
@@ -103,8 +104,33 @@ describe('the demo rows', () => {
   ])('are served for %s in its own words', async (skill, input, output) => {
     const runs = await runsOf(skill);
 
-    expect(runs).toHaveLength(skill === ERRORS ? 2 : 6);
+    // Both channels for the three skills of the pipeline.
+    expect(runs).toHaveLength(skill === ERRORS ? 2 : 8);
     expect(runs.find((run) => run.input === input)?.output).toBe(output);
+  });
+
+  it('show the two that came in as email on their own, masked', async () => {
+    expect(
+      (await runsOf(EMAIL)).map(({ input, output, duration_ms, result }) => [
+        input,
+        output,
+        duration_ms,
+        result,
+      ]),
+    ).toEqual([
+      [
+        'email inquiry from Hana S. (h***@example.com)',
+        'classified plumbing, soon (model); contact ok, deal ok; alert posted',
+        1980,
+        'ok',
+      ],
+      [
+        'email inquiry from Felix D. (f***@example.com)',
+        'classified other, routine (fallback); contact ok, deal ok; alert posted',
+        6210,
+        'ok',
+      ],
+    ]);
   });
 
   it('keep their duration and result', async () => {
@@ -177,10 +203,15 @@ describe('runs sent through the inquiry webhook', () => {
     });
   });
 
+  it('do not appear among the email runs', async () => {
+    expect((await runsOf(EMAIL)).map(({ input }) => input)).not.toContain(INPUT);
+    expect(await runsOf(EMAIL)).toHaveLength(2);
+  });
+
   it.each(SKILLS)('carry no clear value of the events for %s', async (skill) => {
     const { text } = await fromHub(`?skill=${skill}`);
     // Without the run in the answer there would be nothing to find.
-    if (skill !== ERRORS) expect(text).toContain(INPUT);
+    if (skill !== ERRORS && skill !== EMAIL) expect(text).toContain(INPUT);
 
     const clear = [
       data.name,
@@ -247,13 +278,19 @@ describe('rows put into the tables directly', () => {
       { masked_email: 'dana@example.com' },
       { masked_name: 'Dana 5550142' },
       { masked_name: 'Kept K.' },
+      { masked_name: 'Dana 5550142', channel: 'email' },
+      { masked_name: 'Mail M.', channel: 'email' },
     );
 
     for (const skill of [TRIAGE, HUBSPOT, SLACK]) {
-      expect((await runsOf(skill)).map(({ input }) => input)).toEqual([
+      expect((await runsOf(skill)).map(({ input }) => input).sort()).toEqual([
         'plumbing inquiry from Kept K. (t***@example.com)',
+        'plumbing inquiry from Mail M. (t***@example.com)',
       ]);
     }
+    expect((await runsOf(EMAIL)).map(({ input }) => input)).toEqual([
+      'email inquiry from Mail M. (t***@example.com)',
+    ]);
   });
 
   it('are served up to the newest 50', async () => {
@@ -274,6 +311,24 @@ describe('rows put into the tables directly', () => {
     );
   });
 
+  it('of email are served up to the newest 50, however many of the form are newer', async () => {
+    await emptyRunLog();
+    const start = Date.parse('2026-01-01T00:00:00Z');
+    await insertIntakeRuns(
+      ...Array.from({ length: 120 }, (_, minute) => ({
+        at: new Date(start + minute * 60_000).toISOString(),
+        duration_ms: minute,
+        channel: minute < 60 ? 'email' : 'form',
+      })),
+    );
+
+    const runs = await runsOf(EMAIL);
+
+    expect(runs.map(({ duration_ms }) => duration_ms)).toEqual(
+      Array.from({ length: 50 }, (_, index) => 59 - index),
+    );
+  });
+
   it('give their time in UTC whatever offset they were written with', async () => {
     await emptyRunLog();
     await insertIntakeRuns({ at: '2026-03-01T01:30:00.250+05:30' });
@@ -283,12 +338,12 @@ describe('rows put into the tables directly', () => {
 
   // The sessions of n8n are in UTC, where a statement without the conversion would pass the test
   // above. So the committed statements are also run in a session that is not.
-  it.each(['Read intake runs', 'Read failures'])(
+  it.each(['Read intake runs', 'Read email runs', 'Read failures'])(
     'give it in UTC in a session of another zone: %s',
     async (name) => {
       await emptyRunLog();
       const at = '2026-03-01T01:30:00.250+05:30';
-      await insertIntakeRuns({ at });
+      await insertIntakeRuns({ at, channel: 'email' });
       await insertFailure({
         at,
         workflow_name: 'Inquiry intake',
@@ -429,7 +484,7 @@ describe('when the database cannot be read', () => {
   it('says so, for the skills of that table only', async () => {
     await renameTable('intake_runs', 'intake_runs_away');
     try {
-      for (const skill of [TRIAGE, HUBSPOT, SLACK]) await expectUnavailable(skill);
+      for (const skill of [TRIAGE, HUBSPOT, SLACK, EMAIL]) await expectUnavailable(skill);
       await runsOf(ERRORS);
     } finally {
       await renameTable('intake_runs_away', 'intake_runs');
@@ -443,6 +498,7 @@ describe('when the database cannot be read', () => {
       try {
         await deleteCredential('fixwellCredAppDb01');
         await expectUnavailable(TRIAGE);
+        await expectUnavailable(EMAIL);
         await expectUnavailable(ERRORS);
       } finally {
         succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));

@@ -2,7 +2,8 @@
 // Node built-ins and n8n's own modules only. Run by scripts/migrate.sh and by deploy/start.sh.
 //
 // Each file runs in a transaction of its own and is recorded in schema_migrations with a checksum:
-// a file that was changed after it was applied is refused.
+// a file that was changed after it was applied is refused. An advisory lock makes two runs at the
+// same time take turns.
 //
 // APP_DB_PASSWORD is required; APP_DB_HOST, APP_DB_PORT, APP_DB_NAME and APP_DB_USER have
 // defaults. No value is ever printed. FIXWELL_DB_DIR is where the db/ directory is (default /db).
@@ -16,6 +17,10 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const PG = '/usr/local/lib/node_modules/n8n/node_modules/pg';
 const MIGRATION = /^\d{3}_[a-z0-9_]+\.sql$/;
 const CONNECT_TIMEOUT_MS = 60_000;
+// Any fixed number: it names the lock that a run holds.
+const LOCK_KEY = 4_711_001;
+// Waiting changes nothing about these: a rejected password, a database that does not exist.
+const FINAL_CONNECT_ERRORS = ['28P01', '3D000'];
 
 const CREATE_LEDGER = `CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -23,13 +28,19 @@ const CREATE_LEDGER = `CREATE TABLE IF NOT EXISTS schema_migrations (
   applied_at timestamptz NOT NULL DEFAULT now()
 )`;
 
+const number = (name) => Number.parseInt(name, 10);
+
 function readMigrations(dir) {
   const names = readdirSync(dir)
     .filter((name) => name.endsWith('.sql'))
     .sort();
   if (names.length === 0) throw new Error(`no migration in ${dir}`);
-  return names.map((name) => {
+  return names.map((name, index) => {
     if (!MIGRATION.test(name)) throw new Error(`${name}: a migration is named NNN_<name>.sql`);
+    const previous = names[index - 1];
+    if (previous !== undefined && number(previous) === number(name)) {
+      throw new Error(`${previous} and ${name} have the same number`);
+    }
     const sql = readFileSync(join(dir, name), 'utf8');
     return { name, sql, checksum: createHash('sha256').update(sql).digest('hex') };
   });
@@ -48,14 +59,9 @@ async function transaction(client, task) {
   }
 }
 
-/** Resolves with the names of the files applied now. */
-async function migrate(client, dir, log = () => {}) {
-  const migrations = readMigrations(dir);
-  await client.query(CREATE_LEDGER);
-  const { rows } = await client.query('SELECT version, checksum FROM schema_migrations');
+/** Refuses a database and a directory that do not fit, before anything is applied. */
+function pendingMigrations(migrations, rows) {
   const applied = new Map(rows.map((row) => [row.version, row.checksum]));
-
-  // All of them first: a changed file stops the run before anything else is applied.
   for (const { name, checksum } of migrations) {
     if (applied.has(name) && applied.get(name) !== checksum) {
       throw new Error(`${name} was changed after it was applied; add a new migration instead`);
@@ -63,22 +69,45 @@ async function migrate(client, dir, log = () => {}) {
   }
 
   const pending = migrations.filter(({ name }) => !applied.has(name));
-  for (const { name, sql, checksum } of pending) {
-    try {
-      await transaction(client, async () => {
-        await client.query(sql);
-        await client.query('INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)', [
-          name,
-          checksum,
-        ]);
-      });
-    } catch (error) {
-      throw new Error(`${name} failed: ${error.message}`, { cause: error });
-    }
-    log(`applied ${name}`);
+  const highest = Math.max(0, ...[...applied.keys()].map(number));
+  const late = pending.find(({ name }) => number(name) <= highest);
+  if (late !== undefined) {
+    throw new Error(
+      `${late.name} is not applied, but number ${highest} already is; give it a higher number`,
+    );
   }
-  if (pending.length === 0) log('up to date');
-  return pending.map(({ name }) => name);
+  return pending;
+}
+
+/** Resolves with the names of the files applied now. */
+async function migrate(client, dir, log = () => {}) {
+  const migrations = readMigrations(dir);
+  // Held by the session: it spans the transactions, and ends with the connection at the latest.
+  await client.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
+  try {
+    await client.query(CREATE_LEDGER);
+    const { rows } = await client.query('SELECT version, checksum FROM schema_migrations');
+    const pending = pendingMigrations(migrations, rows);
+    for (const { name, sql, checksum } of pending) {
+      try {
+        await transaction(client, async () => {
+          await client.query(sql);
+          await client.query('INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)', [
+            name,
+            checksum,
+          ]);
+        });
+      } catch (error) {
+        throw new Error(`${name} failed: ${error.message}`, { cause: error });
+      }
+      log(`applied ${name}`);
+    }
+    if (pending.length === 0) log('up to date');
+    return pending.map(({ name }) => name);
+  } finally {
+    // Fails only on a lost connection, which has released the lock and has its own error.
+    await client.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]).catch(() => {});
+  }
 }
 
 function settings(env) {
@@ -98,12 +127,15 @@ async function connect(Client, config, { timeoutMs = CONNECT_TIMEOUT_MS, delayMs
   for (;;) {
     // A client that failed to connect cannot be used again.
     const client = new Client(config);
+    // A connection lost later is emitted as well as rejecting the query; without a listener that
+    // ends the process with a stack trace.
+    client.on('error', () => {});
     try {
       await client.connect();
       return client;
     } catch (error) {
       await client.end().catch(() => {});
-      if (Date.now() >= deadline) {
+      if (FINAL_CONNECT_ERRORS.includes(error.code) || Date.now() >= deadline) {
         throw new Error(`could not connect to the database: ${error.message}`, { cause: error });
       }
       await sleep(delayMs);
@@ -124,7 +156,8 @@ async function run(task) {
     try {
       await task(client, process.env.FIXWELL_DB_DIR || '/db');
     } finally {
-      await client.end();
+      // Must not replace the error of the task.
+      await client.end().catch(() => {});
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

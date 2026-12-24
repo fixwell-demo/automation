@@ -1,6 +1,7 @@
 // scripts/n8n/migrate.cjs and reset.cjs, the two scripts that write to the application database,
 // against a client that records its queries.
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -26,6 +27,7 @@ interface Settings {
 }
 
 interface Connection {
+  on: (event: 'error', listener: (error: Error) => void) => unknown;
   connect: () => Promise<void>;
   end: () => Promise<void>;
 }
@@ -35,7 +37,8 @@ const { migrate, settings, connect } = require('../../scripts/n8n/migrate.cjs') 
   migrate: (client: Client, dir: string, log?: (line: string) => void) => Promise<string[]>;
   settings: (env: Record<string, string | undefined>) => Settings;
   connect: (
-    Client: new (config: Settings) => Connection,
+    // `never`: a stand-in need not take the settings.
+    Client: new (config: never) => Connection,
     config: Settings,
     options: { timeoutMs: number; delayMs: number },
   ) => Promise<Connection>;
@@ -106,7 +109,7 @@ describe('migrate', () => {
 
     expect(applied).toEqual(['001_first.sql', '002_second.sql']);
     expect(lines).toEqual(['applied 001_first.sql', 'applied 002_second.sql']);
-    const statements = client.texts().slice(2);
+    const statements = client.texts().slice(3, -1);
     const record = 'INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)';
     expect(statements).toEqual([
       ...['BEGIN', 'SELECT 1;', record, 'COMMIT'],
@@ -121,7 +124,7 @@ describe('migrate', () => {
 
     await expect(migrate(client, directory)).rejects.toThrow('001_first.sql');
 
-    expect(client.texts().slice(2)).toEqual(['BEGIN', 'SELECT 1;', 'ROLLBACK']);
+    expect(client.texts().slice(3, -1)).toEqual(['BEGIN', 'SELECT 1;', 'ROLLBACK']);
   });
 
   it('skips what is already applied', async () => {
@@ -176,6 +179,75 @@ describe('migrate', () => {
 
     await expect(migrate(client, directory)).rejects.toThrow('no migration');
     expect(client.calls).toEqual([]);
+  });
+
+  it('holds an advisory lock around the whole run', async () => {
+    const client = stubClient();
+
+    await migrate(client, directory);
+
+    expect(client.calls[0]?.text).toBe('SELECT pg_advisory_lock($1)');
+    expect(client.calls.at(-1)?.text).toBe('SELECT pg_advisory_unlock($1)');
+    expect(client.calls[0]?.values).toHaveLength(1);
+    expect(client.calls.at(-1)?.values).toEqual(client.calls[0]?.values);
+  });
+
+  it('releases the lock when a file fails', async () => {
+    const client = stubClient({ failOn: 'SELECT 1;' });
+
+    await expect(migrate(client, directory)).rejects.toThrow('001_first.sql');
+
+    expect(client.texts().at(-1)).toBe('SELECT pg_advisory_unlock($1)');
+  });
+
+  it('refuses two files with the same number', async () => {
+    file('002_other.sql', 'SELECT 4;\n');
+    const client = stubClient();
+
+    await expect(migrate(client, directory)).rejects.toThrow(
+      '002_other.sql and 002_second.sql have the same number',
+    );
+    expect(client.calls).toEqual([]);
+  });
+
+  it.each([
+    ['lower than', '003_third.sql'],
+    ['the same as', '002_renamed.sql'],
+  ])('refuses a late file with a number %s an applied one', async (_, appliedName) => {
+    const first = stubClient();
+    await migrate(first, directory);
+    // The database knows 001 and a later or renamed file, but not 002_second.sql.
+    const applied = recorded(first).map((row) =>
+      row.version === '002_second.sql' ? { ...row, version: appliedName } : row,
+    );
+    const client = stubClient({ applied });
+
+    await expect(migrate(client, directory)).rejects.toThrow('002_second.sql is not applied');
+
+    expect(client.texts()).not.toContain('BEGIN');
+  });
+
+  it('reports a connection lost mid-query as a failure of the file', async () => {
+    class Dropping extends EventEmitter {
+      connect(): Promise<void> {
+        return Promise.resolve();
+      }
+      end(): Promise<void> {
+        return Promise.resolve();
+      }
+      query(text: string): Promise<QueryResult> {
+        if (text !== 'SELECT 1;\n') return Promise.resolve({ rows: [] });
+        // Throws here and now if nothing listens.
+        this.emit('error', new Error('Connection terminated unexpectedly'));
+        return Promise.reject(new Error('Connection terminated unexpectedly'));
+      }
+    }
+    const config = settings({ APP_DB_PASSWORD: 'value-of-app' });
+    const client = await connect(Dropping, config, { timeoutMs: 0, delayMs: 0 });
+
+    await expect(migrate(client as Connection & Client, directory)).rejects.toThrow(
+      '001_first.sql failed: Connection terminated unexpectedly',
+    );
   });
 
   it('refuses a .sql file that does not follow the naming', async () => {
@@ -236,7 +308,7 @@ describe('connect', () => {
     let attempts = 0;
     return {
       attempts: () => attempts,
-      Client: class {
+      Client: class extends EventEmitter {
         connect(): Promise<void> {
           attempts += 1;
           return attempts > times ? Promise.resolve() : Promise.reject(new Error('not yet'));
@@ -254,6 +326,27 @@ describe('connect', () => {
     await connect(Client, config, { timeoutMs: 10_000, delayMs: 1 });
 
     expect(attempts()).toBe(3);
+  });
+
+  it.each([
+    ['28P01', 'password authentication failed'],
+    ['3D000', 'database "fixwell" does not exist'],
+  ])('gives up at once on %s', async (code, message) => {
+    let attempts = 0;
+    class Refusing extends EventEmitter {
+      connect(): Promise<void> {
+        attempts += 1;
+        return Promise.reject(Object.assign(new Error(message), { code }));
+      }
+      end(): Promise<void> {
+        return Promise.resolve();
+      }
+    }
+
+    await expect(connect(Refusing, config, { timeoutMs: 10_000, delayMs: 1 })).rejects.toThrow(
+      message,
+    );
+    expect(attempts).toBe(1);
   });
 
   it('gives up after the deadline with the last reason', async () => {
@@ -304,12 +397,13 @@ describe('reset', () => {
     await reset(client, directory, NOW);
 
     const texts = client.texts();
-    expect(texts[0]).toBe('BEGIN');
-    expect(texts[1]).toBe(
+    expect(texts.slice(0, 3)).toEqual([
+      'BEGIN',
+      "SET LOCAL lock_timeout = '10s'",
       'TRUNCATE processed_events, intake_runs, workflow_failures RESTART IDENTITY',
-    );
+    ]);
     expect(texts.at(-1)).toBe('COMMIT');
-    expect(texts).toHaveLength(5);
+    expect(texts).toHaveLength(6);
   });
 
   it('passes every value as a parameter, with the time resolved from the offset', async () => {
@@ -328,6 +422,22 @@ describe('reset', () => {
       new Date(NOW - failureOffset * 60_000),
       ...Object.values(failureColumns),
     ]);
+  });
+
+  it('says that the tables are in use when the lock does not come', async () => {
+    const texts: string[] = [];
+    const client: Client = {
+      query: (text) => {
+        texts.push(text);
+        if (!text.startsWith('TRUNCATE')) return Promise.resolve({ rows: [] });
+        const error = new Error('canceling statement due to lock timeout');
+        return Promise.reject(Object.assign(error, { code: '55P03' }));
+      },
+    };
+
+    await expect(reset(client, directory, NOW)).rejects.toThrow('in use');
+
+    expect(texts.at(-1)).toBe('ROLLBACK');
   });
 
   it('rolls back when a row is refused', async () => {
@@ -369,5 +479,41 @@ describe('reset', () => {
       expect(run['masked_email']).toMatch(/^[a-z]\*\*\*@example\.com$/);
     }
     expect(read('workflow_failures.json')).toHaveLength(1);
+  });
+
+  // The rows are public in the run log: they show only what the intake workflow can write.
+  it('has fixtures that the intake workflow could have recorded', () => {
+    const read = (name: string): Record<string, unknown>[] =>
+      JSON.parse(readFileSync(join(ROOT, 'db/fixtures', name), 'utf8')) as Record<
+        string,
+        unknown
+      >[];
+    const STEPS = ['hubspot_contact', 'hubspot_deal', 'slack', 'ops_app', 'run_log'];
+    const runs = read('intake_runs.json');
+
+    for (const run of runs) {
+      const failed = String(run['failed_steps']);
+      const steps = failed === '' ? [] : failed.split(',');
+      expect(STEPS).toEqual(expect.arrayContaining(steps));
+      expect(run['contact_ok']).toBe(!steps.includes('hubspot_contact'));
+      // Without a contact no deal is attempted.
+      expect(run['deal_ok']).toBe(
+        run['contact_ok'] === true ? !steps.includes('hubspot_deal') : null,
+      );
+      expect(run['slack_ok']).toBe(!steps.includes('slack'));
+      expect(run['forward_ok']).toBe(!steps.includes('ops_app'));
+      expect(run['result']).toBe(steps.length === 0 ? 'ok' : 'error');
+    }
+
+    const [failure] = read('workflow_failures.json');
+    expect(failure).toMatchObject({
+      workflow_name: 'Inquiry intake',
+      last_node: 'Stop with failures',
+      message: 'intake completed with failures: ops_app',
+    });
+    expect(runs.find((run) => run['minutes_ago'] === failure?.['minutes_ago'])).toMatchObject({
+      failed_steps: 'ops_app',
+      forward_ok: false,
+    });
   });
 });

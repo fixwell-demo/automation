@@ -64,6 +64,22 @@
     "result": "ok"
   },
   {
+    "minutes_ago": 260,
+    "event_ref": "46ac7df8",
+    "service_type": "electrical",
+    "urgency": "soon",
+    "classification_source": "model",
+    "masked_name": "Luca M.",
+    "masked_email": "l***@example.com",
+    "contact_ok": true,
+    "deal_ok": true,
+    "slack_ok": true,
+    "forward_ok": false,
+    "failed_steps": "ops_app",
+    "duration_ms": 7420,
+    "result": "error"
+  },
+  {
     "minutes_ago": 320,
     "event_ref": "90fb3e12",
     "service_type": "plumbing",
@@ -75,24 +91,8 @@
     "deal_ok": false,
     "slack_ok": true,
     "forward_ok": true,
-    "failed_steps": "deal",
+    "failed_steps": "hubspot_deal",
     "duration_ms": 9310,
     "result": "error"
-  },
-  {
-    "minutes_ago": 610,
-    "event_ref": "46ac7df8",
-    "service_type": "electrical",
-    "urgency": "soon",
-    "classification_source": "model",
-    "masked_name": "Luca M.",
-    "masked_email": "l***@example.com",
-    "contact_ok": true,
-    "deal_ok": true,
-    "slack_ok": true,
-    "forward_ok": true,
-    "failed_steps": "",
-    "duration_ms": 2033,
-    "result": "ok"
   }
 ]

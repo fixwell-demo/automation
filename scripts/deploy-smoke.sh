@@ -293,6 +293,36 @@ const { Client } = require("/usr/local/lib/node_modules/n8n/node_modules/pg");
   process.exit(1);
 });'
 
+# db-init holds a copy of the role SQL of its own. Runs in the n8n container, which has both
+# passwords. Only this refusal passes: a wrong password gives another message.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+isolation_script='
+const { Client } = require("/usr/local/lib/node_modules/n8n/node_modules/pg");
+(async () => {
+  for (const [user, password, database] of [
+    ["fixwell_app", process.env.APP_DB_PASSWORD, "n8n"],
+    ["n8n", process.env.DB_POSTGRESDB_PASSWORD, "fixwell"],
+  ]) {
+    const client = new Client({ host: "postgres", user, password, database, connectionTimeoutMillis: 5000 });
+    let answer = "connected";
+    try {
+      await client.connect();
+    } catch (error) {
+      answer = error.message;
+    }
+    await client.end().catch(() => {});
+    if (!answer.startsWith(`permission denied for database "${database}"`)) {
+      console.log(`${user} on ${database}: ${answer}`);
+      process.exitCode = 1;
+    }
+  }
+})();'
+
+assert_databases_are_closed_to_each_other() {
+  answer=$(compose exec -T automation node -e "$isolation_script" 2>&1) || fail "$answer"
+  step 'each database role is refused by the other database'
+}
+
 database() {
   compose exec -T automation node -e "$database_script" "$@"
 }
@@ -300,13 +330,18 @@ database() {
 assert_database_and_reset() {
   tables=intake_runs,processed_events,workflow_failures
   before=$(database dirty) || fail "the application database: $before"
-  [ "$before" = "$tables | smoke |  | smoke" ] || fail "unexpected application tables: $before"
+  # processed_events also holds the ids of the inquiries posted above.
+  case $before in
+    "$tables | "*'smoke |  | smoke') ;;
+    *) fail "unexpected application tables: $before" ;;
+  esac
   step 'the three application tables exist'
   services=$(compose ps -a --services)
   if printf '%s\n' "$services" | grep -qx reset; then
     fail 'up started the reset service'
   fi
-  output=$(compose --profile reset run --rm -T reset 2>&1) || fail "reset failed: $output"
+  # The command the server runs, without --profile: naming a service is enough.
+  output=$(compose run --rm -T reset 2>&1) || fail "reset failed: $output"
   # shellcheck disable=SC2016 # JavaScript, not shell variables
   rows=$(node -e '
 const list = (name, key) => require(`./db/fixtures/${name}.json`).map((row) => row[key]).sort().join(",");
@@ -328,6 +363,7 @@ get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
 assert_no_page_on_bare_webhook_path
 assert_database_and_reset
+assert_databases_are_closed_to_each_other
 
 superuser=$(compose exec -T postgres psql -h 127.0.0.1 -U n8n -d n8n -Atc \
   'select rolsuper from pg_roles where rolname = current_user')

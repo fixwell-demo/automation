@@ -2,13 +2,16 @@
 // container or the deployed image, with the connection settings of migrate.cjs. Run by
 // scripts/reset-data.sh and by the `reset` service of deploy/compose.yml.
 //
-// A fixture row gives its time as `minutes_ago`, resolved when it is inserted.
+// A fixture row gives its time as `minutes_ago`, resolved when it is inserted. A session that holds
+// one of the tables for more than 10 seconds makes the reset give up, with the data as it was.
 'use strict';
 
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const { run, transaction } = require('./migrate.cjs');
+
+const LOCK_NOT_AVAILABLE = '55P03';
 
 // The column names of the statements come from here, never from a fixture file.
 const TABLES = [
@@ -56,6 +59,7 @@ async function reset(client, dir, now) {
   // Read and checked before the database is touched.
   const tables = TABLES.map((spec) => ({ ...spec, rows: readRows(dir, spec, now) }));
   await transaction(client, async () => {
+    await client.query("SET LOCAL lock_timeout = '10s'");
     await client.query(
       'TRUNCATE processed_events, intake_runs, workflow_failures RESTART IDENTITY',
     );
@@ -65,6 +69,11 @@ async function reset(client, dir, now) {
       const insert = `INSERT INTO ${table} (${names.join(', ')}) VALUES (${placeholders})`;
       for (const values of rows) await client.query(insert, values);
     }
+  }).catch((error) => {
+    if (error.code !== LOCK_NOT_AVAILABLE) throw error;
+    throw new Error('the application tables are in use (lock timeout): nothing was changed', {
+      cause: error,
+    });
   });
 }
 

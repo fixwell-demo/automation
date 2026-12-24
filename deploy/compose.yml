@@ -241,7 +241,7 @@ services:
         SQL
 
   # Puts the demo data of the application database back, then exits. Not started by `up`:
-  #   docker compose --profile reset run --rm -T reset
+  #   docker compose run --rm -T reset
   reset:
     <<: *service
     profiles: [reset]

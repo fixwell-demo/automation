@@ -3,7 +3,7 @@
     "minutes_ago": 260,
     "workflow_name": "Inquiry intake",
     "execution_id": "1042",
-    "last_node": "Forward to ops app",
-    "message": "The service was not able to process your request"
+    "last_node": "Stop with failures",
+    "message": "intake completed with failures: ops_app"
   }
 ]

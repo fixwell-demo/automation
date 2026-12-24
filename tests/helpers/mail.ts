@@ -8,6 +8,22 @@ import { inject } from 'vitest';
 
 import { IMAP_USER } from '../integration/env.ts';
 
+export interface Account {
+  address: string;
+  login: string;
+  password: string;
+}
+
+/**
+ * A second mailbox, which n8n does not read: GreenMail makes it on the first delivery, with the
+ * address as login and password.
+ */
+export const SPARE_ACCOUNT: Account = {
+  address: 'spare@example.com',
+  login: 'spare@example.com',
+  password: 'spare@example.com',
+};
+
 /** The address of the mailbox the test stack is configured with: the only one tests send to. */
 export const MAILBOX_ADDRESS = `${IMAP_USER}@example.com`;
 
@@ -212,8 +228,8 @@ async function api(path: string, method = 'GET'): Promise<unknown> {
 const stringOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 /** Every message in the inbox, read or not. The API does not say which: see `unseenCount`. */
-export async function mailboxMessages(): Promise<MailboxMessage[]> {
-  const answer = await api(`/user/${encodeURIComponent(MAILBOX_ADDRESS)}/messages/`);
+export async function mailboxMessages(address = MAILBOX_ADDRESS): Promise<MailboxMessage[]> {
+  const answer = await api(`/user/${encodeURIComponent(address)}/messages/`);
   if (!Array.isArray(answer)) throw new Error('mail API: the messages are not a list');
   return answer.map((entry: unknown) => {
     const { uid, subject, 'Message-ID': messageId } = entry as Record<string, unknown>;
@@ -228,8 +244,12 @@ export async function purgeMailbox(): Promise<void> {
 }
 
 /** How many messages of the inbox are not marked as read, asked over IMAP. */
-export async function unseenCount(): Promise<number> {
+export async function unseenCount(account?: Account): Promise<number> {
   const { env } = stack();
+  const { login, password } = account ?? {
+    login: env['IMAP_USER'] ?? '',
+    password: env['IMAP_PASSWORD'] ?? '',
+  };
   const { socket, read } = lineSocket(Number(env['MAIL_IMAP_HOST_PORT']));
   const quoted = (value: string): string => `"${value.replace(/["\\]/g, '\\$&')}"`;
 
@@ -249,10 +269,7 @@ export async function unseenCount(): Promise<number> {
 
   try {
     await read();
-    await command(
-      'a1',
-      `LOGIN ${quoted(env['IMAP_USER'] ?? '')} ${quoted(env['IMAP_PASSWORD'] ?? '')}`,
-    );
+    await command('a1', `LOGIN ${quoted(login)} ${quoted(password)}`);
     await command('a2', 'SELECT INBOX');
     const search = await command('a3', 'SEARCH UNSEEN');
     await command('a4', 'LOGOUT');

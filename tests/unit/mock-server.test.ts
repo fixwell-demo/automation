@@ -188,6 +188,19 @@ describe('mock server', () => {
     expect((await fetch(`${base}/slack/a`, { method: 'POST' })).status).toBe(500);
   });
 
+  it('matches a rule with bodyContains only on a body that holds the text', async () => {
+    await addRule({ service: 'slack', bodyContains: 'quill@example.com', status: 503 });
+
+    const post = async (body: string): Promise<number> => {
+      const response = await fetch(`${base}/slack/x`, { method: 'POST', body });
+      await response.body?.cancel();
+      return response.status;
+    };
+
+    expect(await post('{"email":"dana@example.com"}')).toBe(200);
+    expect(await post('{"email":"quill@example.com"}')).toBe(503);
+  });
+
   it('lets the newest matching rule win', async () => {
     await addRule({ service: 'slack', status: 500 });
     await addRule({ service: 'slack', status: 429 });

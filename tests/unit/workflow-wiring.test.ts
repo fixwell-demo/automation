@@ -1,5 +1,5 @@
 // How the nodes of the versioned workflows are joined, and settings other parts depend on.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -7,6 +7,7 @@ interface Node {
   name: string;
   type: string;
   typeVersion?: number;
+  credentials?: object;
   onError?: string;
   disabled?: boolean;
   parameters: { conditions?: { combinator: string; conditions: Condition[] } };
@@ -159,13 +160,20 @@ describe('the entry of the mailbox workflow', () => {
     expect(nodeNamed(intake, decision)?.type).toBe('n8n-nodes-base.if');
     expect(outputs(intake, 'Check Slack answer')).toEqual([[decision]]);
     expect(outputs(intake, decision)).toEqual([['Build event'], ['Finish']]);
+    // True for a form inquiry, and true is what forwards.
+    const [condition] = nodeNamed(intake, decision)?.parameters.conditions?.conditions ?? [];
+    expect(condition?.leftValue).toBe("={{ $json.channel === 'form' }}");
+    expect(condition?.operator).toMatchObject({ type: 'boolean', operation: 'true' });
   });
 });
 
 describe('what the error workflow depends on', () => {
-  it.each(['inquiry-intake', 'runs'])('is named as the error workflow of %s', (file) => {
-    expect(workflow(file).settings.errorWorkflow).toBe('fixwellErrors0001');
-  });
+  it.each(['inquiry-intake', 'mailbox-intake', 'runs'])(
+    'is named as the error workflow of %s',
+    (file) => {
+      expect(workflow(file).settings.errorWorkflow).toBe('fixwellErrors0001');
+    },
+  );
 
   // Its own failures, and those of a request anybody can repeat, must not start it.
   it.each(['error-handler', 'health'])('is not named by %s', (file) => {
@@ -192,6 +200,28 @@ describe('the run log when a Code node fails', () => {
   );
 });
 
+describe('the routes of the run log', () => {
+  interface Rule {
+    conditions: { conditions: { rightValue: string }[] };
+  }
+  const runs = workflow('runs');
+  const parameters = nodeNamed(runs, 'Route')?.parameters as unknown as {
+    options: { fallbackOutput?: string };
+    rules: { values: Rule[] };
+  };
+  const routes = parameters.rules.values.map((rule) => rule.conditions.conditions[0]?.rightValue);
+
+  it('reads the email runs for the email route', () => {
+    expect(outputs(runs, 'Route')[routes.indexOf('email')]).toEqual(['Read email runs']);
+  });
+
+  it('answers 503 on the fallback, which follows the last rule', () => {
+    expect(parameters.options.fallbackOutput).toBe('extra');
+    expect(outputs(runs, 'Route')).toHaveLength(routes.length + 1);
+    expect(outputs(runs, 'Route').at(-1)).toEqual(['Respond 503']);
+  });
+});
+
 describe('the health workflow', () => {
   it('drops the request before its Code node', () => {
     const health = workflow('health');
@@ -199,5 +229,184 @@ describe('the health workflow', () => {
     expect(outputs(health, 'Webhook')).toEqual([['Keep nothing of the request']]);
     expect(outputs(health, 'Keep nothing of the request')).toEqual([['Status']]);
     expect(nodeNamed(health, 'Keep nothing of the request')?.disabled).toBeFalsy();
+  });
+});
+
+describe('the mailbox intake', () => {
+  const mailbox = (): Workflow => workflow('mailbox-intake');
+  const CHAIN = ['Mail', 'Small enough?', 'Keep what the parser needs', 'Parse'];
+
+  const parametersOf = (name: string): Record<string, unknown> =>
+    nodeNamed(mailbox(), name)?.parameters ?? {};
+
+  /** The value of the one boolean condition of an If node, for an item. */
+  function condition(name: string, $json: unknown): unknown {
+    const conditions = nodeNamed(mailbox(), name)?.parameters.conditions?.conditions ?? [];
+    expect(conditions).toHaveLength(1);
+    expect(conditions[0]?.operator).toMatchObject({ type: 'boolean', operation: 'true' });
+    const body = /^=\{\{([\s\S]*)\}\}$/.exec(conditions[0]?.leftValue ?? '')?.[1] ?? '';
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned expression
+    return (new Function('$json', `return (${body})`) as (json: unknown) => unknown)($json);
+  }
+
+  it('bounds a mail in the main process before any Code node sees it', () => {
+    for (let index = 0; index + 1 < CHAIN.length; index += 1) {
+      expect(outputs(mailbox(), CHAIN[index] ?? '')[0]).toEqual([CHAIN[index + 1]]);
+    }
+    expect(nodeNamed(mailbox(), 'Small enough?')?.type).toBe('n8n-nodes-base.if');
+    expect(nodeNamed(mailbox(), 'Keep what the parser needs')?.type).toBe('n8n-nodes-base.set');
+
+    const reached = new Set<string>();
+    const queue = ['Mail'];
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      if (name === 'Keep what the parser needs' || reached.has(name)) continue;
+      reached.add(name);
+      queue.push(...outputs(mailbox(), name).flat());
+    }
+    expect([...reached].sort()).toEqual(['Mail', 'Small enough?']);
+  });
+
+  it('goes on to the pipeline through the gate, and ends on every other output', () => {
+    expect(Object.keys(mailbox().connections).sort()).toEqual(
+      [...CHAIN, 'Inquiry?', 'Record event id', 'Accepted?', 'Hand over'].sort(),
+    );
+    expect(outputs(mailbox(), 'Mail')).toEqual([['Small enough?']]);
+    expect(outputs(mailbox(), 'Small enough?')).toEqual([['Keep what the parser needs']]);
+    expect(outputs(mailbox(), 'Parse')).toEqual([['Inquiry?']]);
+    expect(outputs(mailbox(), 'Inquiry?')).toEqual([['Record event id']]);
+    expect(outputs(mailbox(), 'Record event id')).toEqual([['Accepted?']]);
+    expect(outputs(mailbox(), 'Accepted?')).toEqual([['Hand over']]);
+    expect(outputs(mailbox(), 'Hand over')).toEqual([['Run the pipeline']]);
+  });
+
+  it('has the error handling it needs, and nothing disabled', () => {
+    const onError = mailbox().nodes.flatMap((node) =>
+      node.onError ? [[node.name, node.onError]] : [],
+    );
+
+    expect(Object.fromEntries(onError)).toEqual({
+      'Small enough?': 'continueRegularOutput',
+      'Record event id': 'continueErrorOutput',
+      'Run the pipeline': 'continueRegularOutput',
+    });
+    expect(mailbox().nodes.filter((node) => node.disabled)).toEqual([]);
+    expect(mailbox().settings).toEqual({
+      errorWorkflow: 'fixwellErrors0001',
+      executionOrder: 'v1',
+      executionTimeout: 300,
+      saveDataErrorExecution: 'all',
+      saveDataSuccessExecution: 'none',
+    });
+  });
+
+  it('reads every unread mail of the inbox and marks it read', () => {
+    expect(nodeNamed(mailbox(), 'Mail')).toMatchObject({
+      type: 'n8n-nodes-base.emailReadImap',
+      typeVersion: 2.2,
+      credentials: { imap: { id: 'fixwellCredImap001', name: 'Fixwell mailbox' } },
+    });
+    expect(parametersOf('Mail')).toEqual({
+      mailbox: 'INBOX',
+      postProcessAction: 'read',
+      format: 'simple',
+      downloadAttachments: false,
+      options: { trackLastMessageId: false },
+    });
+  });
+
+  it('records the id under a cap of 20 an hour, one statement for each mail', () => {
+    expect(parametersOf('Record event id')).toEqual({
+      resource: 'database',
+      operation: 'executeQuery',
+      query:
+        "WITH recent AS (SELECT count(*) AS n FROM processed_events WHERE channel = 'email' AND first_seen_at > now() - interval '1 hour'), ins AS (INSERT INTO processed_events (event_id, channel) SELECT $1, 'email' FROM recent WHERE recent.n < $2 ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted, (SELECT n FROM recent) AS recent",
+      options: {
+        connectionTimeout: 5,
+        queryBatching: 'independently',
+        queryReplacement: '={{ [$json.event.id, 20] }}',
+      },
+    });
+  });
+
+  // One item a call: the pipeline reads the first item of a call only, and would drop the rest.
+  it('calls the pipeline once for each mail, without waiting for it', () => {
+    expect(nodeNamed(mailbox(), 'Run the pipeline')).toMatchObject({
+      type: 'n8n-nodes-base.executeWorkflow',
+      typeVersion: 1.3,
+    });
+    expect(parametersOf('Run the pipeline')).toEqual({
+      source: 'database',
+      workflowId: { __rl: true, value: 'fixwellIntake0001', mode: 'id' },
+      mode: 'each',
+      options: { waitForSubWorkflow: false },
+    });
+  });
+
+  // A call by any other id is refused without a trace: the caller succeeds, the mail is read.
+  it('has the one id that the pipeline accepts calls from', () => {
+    const { id } = mailbox() as Workflow & { id: string };
+
+    expect(workflow('inquiry-intake').settings.callerIds).toBe(id);
+  });
+
+  it('continues only what was parsed and newly recorded', () => {
+    expect(condition('Inquiry?', { skip: false })).toBe(true);
+    for (const item of [{ skip: true }, {}]) expect(condition('Inquiry?', item)).toBe(false);
+    expect(condition('Accepted?', { inserted: true })).toBe(true);
+    for (const item of [{ inserted: false }, { inserted: 'true' }, { success: true }]) {
+      expect(condition('Accepted?', item)).toBe(false);
+    }
+  });
+
+  const half = 'a'.repeat(100_000);
+
+  it.each([
+    ['a small mail', { textPlain: 'Leak', textHtml: '<p>Leak</p>' }, true],
+    ['a mail at the bound', { textPlain: half, textHtml: half }, true],
+    ['a mail over the bound', { textPlain: half, textHtml: `${half}a` }, false],
+    ['a large plain text', { textPlain: 'a'.repeat(300_000) }, false],
+    ['a mail with no text fields', {}, true],
+    ['a mail with null fields', { textPlain: null, textHtml: null }, true],
+  ])('decides on the size of %s', (_case, item, expected) => {
+    expect(condition('Small enough?', item)).toBe(expected);
+  });
+});
+
+describe('the order of publishing', () => {
+  const directory = resolve(import.meta.dirname, '../../workflows');
+  // Code-unit order, as the shell's glob gives it in the container.
+  const files = readdirSync(directory)
+    .filter((name) => name.endsWith('.json'))
+    .sort();
+
+  interface Call {
+    type: string;
+    parameters: { workflowId?: { value: string } };
+  }
+  const read = (file: string): { id: string; nodes: Call[] } =>
+    JSON.parse(readFileSync(resolve(directory, file), 'utf8')) as { id: string; nodes: Call[] };
+
+  const calls = files.flatMap((caller) =>
+    read(caller)
+      .nodes.filter((node) => node.type === 'n8n-nodes-base.executeWorkflow')
+      .map((node) => ({
+        caller,
+        called:
+          files.find((file) => read(file).id === node.parameters.workflowId?.value) ?? 'missing',
+      })),
+  );
+
+  it('has a call to look at', () => {
+    expect(calls).toContainEqual({ caller: 'mailbox-intake.json', called: 'inquiry-intake.json' });
+  });
+
+  it('puts every called workflow before its caller', () => {
+    for (const { caller, called } of calls) {
+      expect(files, `${caller} calls a workflow that has no file`).toContain(called);
+      expect(
+        files.indexOf(called),
+        `${called} must sort before ${caller}: workflows are published in file-name order, and n8n refuses to publish a workflow whose called workflow is not published yet`,
+      ).toBeLessThan(files.indexOf(caller));
+    }
   });
 });

@@ -1,4 +1,5 @@
 // Reads and alters the application database of the test stack, over psql in the postgres container.
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inject } from 'vitest';
 
@@ -200,6 +201,24 @@ export async function queryInTimeZone(zone: string, query: string): Promise<stri
   const output = await psql('fixwell_app', `SET TIME ZONE ${literal(zone)}; ${query}`);
   // psql reports the first statement too.
   return output.replace(/^SET\n/, '');
+}
+
+/** Forgets the accepted emails, and with them what counts towards the hourly cap. */
+export async function clearEmailEvents(): Promise<void> {
+  await psql('fixwell_app', "DELETE FROM processed_events WHERE channel = 'email'");
+}
+
+/** As many emails accepted just now. */
+export function insertEmailEvents(count: number): Promise<void> {
+  return insert(
+    'processed_events',
+    Array.from({ length: count }, () => ({ event_id: randomUUID(), channel: 'email' })),
+  );
+}
+
+export async function emailEventCount(): Promise<number> {
+  const query = "SELECT count(*) FROM processed_events WHERE channel = 'email'";
+  return Number(await psql('fixwell_app', query));
 }
 
 /** As the superuser. Used to take a table away from the workflow, and to put it back. */

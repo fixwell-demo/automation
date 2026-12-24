@@ -55,6 +55,7 @@ describe('workflow export and import', () => {
         'error-handler.json',
         'health.json',
         'inquiry-intake.json',
+        'mailbox-intake.json',
         'runs.json',
       ]);
       expect(content(directory)).toEqual(content());

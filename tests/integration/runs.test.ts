@@ -204,33 +204,40 @@ describe('runs sent through the inquiry webhook', () => {
   });
 
   it('do not appear among the email runs', async () => {
-    expect((await runsOf(EMAIL)).map(({ input }) => input)).not.toContain(INPUT);
-    expect(await runsOf(EMAIL)).toHaveLength(2);
+    const inputs = (await runsOf(EMAIL)).map(({ input }) => input);
+
+    // By the masked name: the email skill words every row as an email.
+    expect(inputs.filter((input) => input.includes('Dana Q.'))).toEqual([]);
+    expect(inputs).toHaveLength(2);
   });
 
-  it.each(SKILLS)('carry no clear value of the events for %s', async (skill) => {
-    const { text } = await fromHub(`?skill=${skill}`);
-    // Without the run in the answer there would be nothing to find.
-    if (skill !== ERRORS && skill !== EMAIL) expect(text).toContain(INPUT);
+  // Not for the email skill: none of these events is in its answer.
+  it.each([TRIAGE, HUBSPOT, SLACK, ERRORS])(
+    'carry no clear value of the events for %s',
+    async (skill) => {
+      const { text } = await fromHub(`?skill=${skill}`);
+      // Without the run in the answer there would be nothing to find.
+      if (skill !== ERRORS) expect(text).toContain(INPUT);
 
-    const clear = [
-      data.name,
-      'Quillfeather',
-      data.email,
-      data.phone,
-      '555 0142',
-      data.postcode,
-      ...data.message.split(/\W+/).filter((word) => word.length > 3),
-      ...ids,
-      ...ids.map((id) => id.slice(0, 8)),
-    ];
-    for (const value of clear) expect(text.toLowerCase()).not.toContain(value.toLowerCase());
-    // A small number: looked for as a whole word, outside the times and durations.
-    expect(executionId).toMatch(/^\d+$/);
-    for (const { input, output } of await runsOf(skill)) {
-      expect(`${input} ${output}`).not.toMatch(new RegExp(`\\b${executionId}\\b`));
-    }
-  });
+      const clear = [
+        data.name,
+        'Quillfeather',
+        data.email,
+        data.phone,
+        '555 0142',
+        data.postcode,
+        ...data.message.split(/\W+/).filter((word) => word.length > 3),
+        ...ids,
+        ...ids.map((id) => id.slice(0, 8)),
+      ];
+      for (const value of clear) expect(text.toLowerCase()).not.toContain(value.toLowerCase());
+      // A small number: looked for as a whole word, outside the times and durations.
+      expect(executionId).toMatch(/^\d+$/);
+      for (const { input, output } of await runsOf(skill)) {
+        expect(`${input} ${output}`).not.toMatch(new RegExp(`\\b${executionId}\\b`));
+      }
+    },
+  );
 
   it('withhold a domain that is not the one of the demo data', async () => {
     await send(randomUUID(), { ...data, email: 'dana.quillfeather@example.org' });

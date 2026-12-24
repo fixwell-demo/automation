@@ -6,8 +6,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: compose.yml
+    tests: tests/integration/
     runs:
   - skill: n8n-ai-inquiry-triage
     title: Inquiry intake with masking and AI classification in n8n

@@ -1,11 +1,16 @@
 # Fixwell automation (n8n)
 
+[![CI](https://github.com/fixwell-demo/automation/actions/workflows/ci.yml/badge.svg)](https://github.com/fixwell-demo/automation/actions/workflows/ci.yml)
+
 Workflow automation for the fictional Fixwell Home Services on self-hosted n8n: inquiry intake, CRM, chat alerts, email, spreadsheets.
 
 Part of the **Fixwell demo lab** by Andrei Hurjui. Fixwell is a fictional company
 and all data is made up.
 
 ## What is in here
+
+This is the scope the project is being built towards. The table below shows the state of
+each part.
 
 - Self-hosted **n8n** in Docker, workflows versioned as JSON and imported on deploy
 - Inquiry intake: signed webhook → validation → masking → AI classification → **HubSpot** deal → **Slack** alert
@@ -15,23 +20,167 @@ and all data is made up.
 
 ## Demonstrated features
 
-| Feature | Status |
-|---|---|
-| Self-hosted n8n with workflows as code and an automated import | planned |
-| Inquiry intake with masking and AI classification in n8n | planned |
-| HubSpot contacts and deals created from inquiries | planned |
-| Slack alerts with action buttons | planned |
-| Google Sheets and Gmail steps | planned |
-| Inbound email processed over IMAP | planned |
-| Sending domain with SPF, DKIM and DMARC | planned |
-| Error workflow, retries and a tested failure path | planned |
+| Feature                                                        | Status              |
+| -------------------------------------------------------------- | ------------------- |
+| Self-hosted n8n with workflows as code and an automated import | built, runs locally |
+| Inquiry intake with masking and AI classification in n8n       | planned             |
+| HubSpot contacts and deals created from inquiries              | planned             |
+| Slack alerts with action buttons                               | planned             |
+| Google Sheets and Gmail steps                                  | planned             |
+| Inbound email processed over IMAP                              | planned             |
+| Sending domain with SPF, DKIM and DMARC                        | planned             |
+| Error workflow, retries and a tested failure path              | planned             |
 
-`showcase.yml` lists each feature with its live address, how to try it, and where
-its source and tests are.
+Nothing is deployed yet. `showcase.yml` lists each feature and, once it is live, its
+address, how to try it, and where its source and tests are.
 
 ## Running it locally
 
-Coming with the first slice: one command to start it and one to run all tests.
+You need Docker with Compose, and Node 22.18 or newer.
+
+1. Install the dependencies:
+
+   ```sh
+   npm ci
+   ```
+
+2. Create your settings file:
+
+   ```sh
+   cp .env.example .env
+   ```
+
+   Fill in `POSTGRES_PASSWORD`, `DB_POSTGRESDB_PASSWORD`, `N8N_ENCRYPTION_KEY` and
+   `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with `openssl rand -hex 24`. The
+   fifth required value is the password hash from the next step.
+
+3. Hash the owner password. It needs at least 12 characters and at most 72 bytes.
+
+   ```sh
+   npm run owner:hash
+   ```
+
+   Replace the `N8N_INSTANCE_OWNER_PASSWORD_HASH=` line in `.env` with the whole line that
+   is printed. The value is single-quoted because a bcrypt hash contains `$`.
+
+4. Keep `N8N_SECURE_COOKIE=false`, as set in `.env.example`, for local use over plain http.
+
+5. Start the stack, then import and publish the workflows:
+
+   ```sh
+   npm run up
+   ```
+
+6. Open the editor at `http://localhost:5678`. Log in with `N8N_INSTANCE_OWNER_EMAIL` from
+   `.env` (default `owner@example.com`) and the password you hashed.
+
+7. Check the imported workflow:
+
+   ```sh
+   curl http://localhost:5678/webhook/health
+   ```
+
+   It returns `{"status":"ok","service":"fixwell-automation"}`. A freshly published webhook
+   can take a few seconds to answer.
+
+8. Stop the stack. The database and n8n volumes are kept.
+
+   ```sh
+   npm run down
+   ```
+
+The mock server listens on `http://127.0.0.1:8089`. You can override the network range and
+the two host ports with `COMPOSE_SUBNET` (default `10.213.178.0/24`), `N8N_HOST_PORT`
+(default `5678`) and `MOCKS_HOST_PORT` (default `8089`). If you change `N8N_HOST_PORT`, set
+`N8N_WEBHOOK_URL` (default `http://localhost:5678/`) to match, or the editor shows webhook
+addresses on the old port.
+
+## Tests
+
+One command runs everything:
+
+```sh
+npm test
+```
+
+It runs three layers in order:
+
+- Workflow lint (`npm run lint:workflows`): the committed workflow files are in normalised
+  form and pass the checks for embedded credentials, known token formats, literal values
+  under secret-looking keys, and email addresses outside `example.com`.
+- Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint
+  including its command line, the failure paths of the import script against a stub
+  `docker`, and the masking of secrets in test output. They do not need Docker.
+- Integration tests (`npm run test:integration`): start the real stack with generated
+  secrets. They check health, authentication on the editor API, which parts of the
+  public API are switched off, the imported and published webhook, request recording by the mock server, a
+  database role without superuser rights, non-root containers, loopback-only ports and the
+  export round trip.
+
+The integration run needs Docker and takes about a minute once the images are downloaded.
+It uses a fixed project name and fixed ports, so run one at a time; a run that was
+interrupted is cleaned up by the next run.
+Set `KEEP_STACK=1` to keep the test stack running after a run whose startup succeeded. It
+listens on `http://127.0.0.1:15678` (n8n) and `http://127.0.0.1:18089` (mocks). Its owner
+password is generated for the run and not stored, so use it to inspect containers and
+webhooks, not to log in to the editor.
+
+## Workflows as code
+
+Workflows live in `workflows/*.json`, one file per workflow. The files are in a normalised
+form: only `id`, `name`, `nodes`, `connections` and `settings`, with nested keys sorted, so
+that diffs stay stable.
+
+To change a workflow, edit it in the n8n editor, export it while the stack is running, and
+commit the result:
+
+```sh
+npm run workflows:export
+```
+
+The export skips archived workflows and lints the directory afterwards. It does not delete
+files, so remove the old file yourself after renaming, deleting or archiving a workflow.
+
+Deleting a workflow file does not retire the workflow in an existing database, because the
+import only adds and publishes. Unpublish or archive it in the editor as well.
+
+```sh
+npm run workflows:import
+```
+
+The import, also run by `npm run up`, imports every file and publishes it. It fails if any
+workflow does not become active. Export your editor changes before you run it.
+
+Credentials are never exported and are not stored in the repository.
+`npm run lint:workflows` rejects files with embedded credentials, known token formats,
+literal values under secret-looking keys in node parameters, or email addresses outside
+`example.com`. It also rejects files that are not normalised, have a bad or duplicate id, a
+duplicate name, or a file name that does not match the workflow name. It never prints the
+offending value. The lint is a safety net for common mistakes, not a guarantee. CI also
+scans the whole history with gitleaks.
+
+## Mock server
+
+`mocks/` holds a small HTTP server without dependencies. It stands in for the external APIs
+the workflows will call. It records every request under `/<service>/...`, and you can
+program its responses through `/__control/...`. The current tests check that it records
+requests and returns programmed responses. It is part of the local and test stack only.
+
+## Security notes
+
+- The instance owner is created from environment variables, so the setup screen is never
+  open.
+- API keys for n8n's public REST API are disabled and its documentation page is switched
+  off. The API routes are still there, they accept the owner's session cookie, and the raw
+  OpenAPI document is served without a login, so a deployment has to keep `/api` closed at
+  the reverse proxy.
+- Code nodes run in a separate task runner container.
+- Containers run as non-root users with `no-new-privileges`.
+- Postgres has no host port, and n8n connects with a role that is not a superuser.
+- Published ports bind to `127.0.0.1`.
+- Container images are pinned by digest.
+- Secrets come from the environment or `.env`, which is not committed.
+- CI scans the history for secrets and audits the npm dependencies.
 
 ## Configuration
 

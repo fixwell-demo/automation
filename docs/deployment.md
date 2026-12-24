@@ -51,8 +51,8 @@ The mock keeps the last 200 requests it received, with their headers and bodies,
 It therefore holds the sender's name, email address and message in clear. It is not reachable from
 outside the project's network.
 
-Failed executions keep the inquiry in clear in n8n's database for up to 168 hours
-(`EXECUTIONS_DATA_MAX_AGE` in `deploy/compose.yml`).
+Failed executions keep the inquiry in clear in n8n's database for about 168 hours
+(`EXECUTIONS_DATA_MAX_AGE` in `deploy/compose.yml`; pruning runs a little later than that).
 
 When real accounts exist, `egress` has to be replaced by a forwarding proxy with the same name.
 
@@ -109,8 +109,8 @@ deploy: a missing one is hard to find afterwards.
 | `DB_POSTGRESDB_PASSWORD` | `db-init`, with `DB_POSTGRESDB_PASSWORD is empty`                        |
 | any of the other nine    | `automation`, with `missing required variables:` and the names           |
 
-The message is in the log of that container only. A failed deploy removes or replaces the failed
-containers, and their logs with them. The job log, which is public, only says that the new version
+The message is in the log of that container only. A failed first deploy removes its
+containers, and a later failed one replaces `automation`, so the log usually goes with them. The job log, which is public, only says that the new version
 did not become healthy, and the server's journal holds what Docker Compose printed, not what the
 containers logged.
 
@@ -167,7 +167,7 @@ The server can run a `reset` service every night. There is none yet. What the st
 inquiries is:
 
 - failed executions in n8n's database, with the inquiry in clear, until pruned;
-- the duplicate-check history: the event ids already accepted;
+- the duplicate-check history: hashes of the event ids already accepted;
 - the mock server's list of its last 200 requests, in memory, gone when `egress` restarts.
 
 ## Operating notes

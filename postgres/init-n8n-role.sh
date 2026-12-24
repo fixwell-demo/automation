@@ -1,6 +1,6 @@
 #!/bin/sh
-# Creates two unprivileged roles, each with a database only it may connect to: n8n's own, and the
-# one of the application tables (db/migrations).
+# Creates two unprivileged roles, each with a database of its own that the other role is refused:
+# n8n's, and the one of the application tables (db/migrations).
 # The postgres image runs this only when the data volume is empty: a changed password, or a role
 # added here later, is not applied to an existing volume. Good enough for the local stack, which
 # `docker compose down -v` recreates; the deployment does this at every start (deploy/compose.yml).

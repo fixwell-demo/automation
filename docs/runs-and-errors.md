@@ -19,20 +19,22 @@ refused or duplicate request writes none, and neither does an execution that bre
 
 ### Masking in the run log
 
-`intake_runs` holds no full name or email address as submitted (see below for what is left of them),
-and no phone number, message, summary or postcode. The "Mask" node of the intake decides what is
-left:
+`intake_runs` holds no email address as submitted, and of a name only what the rules below leave
+(all of it when the last word is a single letter, as in `Dana R`), and no phone number, message,
+summary or postcode. The "Mask" node of the intake decides what is left:
 
 - **Name**: the first word and the initial of the last one (`Dana Reyes` is stored as `Dana R.`).
-  The exact rule is in [the intake's privacy rules](inquiry-intake.md#privacy-rules). The first
-  name is therefore stored, and published, in full.
+  The exact rule is in [the intake's privacy rules](inquiry-intake.md#privacy-rules). With more than
+  one word the first is therefore stored, and published, in full; a single word is stored as its
+  first character and `***` (`D***`).
 - **Email**: the first character, `***` and the domain (`d***@example.com`). The public run log
   shows the domain only when it is `example.com`; any other address is shown as `d***@***`,
   because the sender chooses the domain.
 
 Masking works on the shape of the text. It cannot tell which word of a name is the first name, so
 `Reyes Dana` is stored as `Reyes D.`, and when more than one word is typed, the first is shown
-whole, so two names run together (`DanaReyes Q`) or an ordinary word typed first are shown.
+whole, so two names run together (`DanaReyes Quill` is stored as `DanaReyes Q.`) or an ordinary word
+typed first are shown.
 
 The "Format" node of the runs workflow is a second guard: it leaves out a row whose masked name or
 email does not have the shape the intake gives them.
@@ -104,9 +106,9 @@ It records one row in `workflow_failures` and posts one message to the Slack cha
 `#automation-alerts` with the workflow name, the last node, the execution id and the error message.
 In the local and test stacks, and in the deployment until a real account exists, the mock server
 receives that message. The recording and the alert do not depend on each other: if one fails, the
-other still happens. Neither is retried. If both fail, the only trace is the stored execution of the
-workflow that failed. A failed insert or alert does not fail the error workflow's own run, so
-nothing of that run is stored.
+other still happens. Neither is retried. If both fail, what remains is the stored execution of the
+workflow that failed and, for an intake run that reached the end, its row in `intake_runs`. A failed
+insert or alert does not fail the error workflow's own run, so nothing of that run is stored.
 
 Before the message is stored or sent, the "Describe failure" node treats it as follows. Email
 addresses and long number sequences become `[redacted]`. Unless it is the intake's own message
@@ -150,7 +152,9 @@ GET /webhook/runs?skill=<slug>
 
 The endpoint is public and read-only (`workflows/runs.json`). The response follows
 [`contracts/runs.schema.json`](../contracts/runs.schema.json): at most the 50 newest rows, newest
-first, with times in UTC.
+first, with times in UTC. After the nightly reset, and until new inquiries arrive, the list holds
+only the demo rows from [`db/fixtures/`](../db/fixtures), which are invented examples and not runs
+that happened.
 
 | `skill`                   | Rows read           | `input`                             | `output`                                               |
 | ------------------------- | ------------------- | ----------------------------------- | ------------------------------------------------------ |

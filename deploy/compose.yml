@@ -96,8 +96,8 @@ services:
       N8N_CONCURRENCY_PRODUCTION_LIMIT: '5'
     read_only: true
     tmpfs:
-      # Uploaded files pass through here, at most 1 MiB a request: room for 64 such requests at
-      # once, and at most a twelfth of mem_limit, which these pages count towards.
+      # A cap (a twelfth of mem_limit, which these pages count towards) on what uploads can occupy
+      # at any moment. A full mount fails the upload, not the service.
       - /tmp:size=64m
       # n8n writes the editor's static files here at every start.
       - /home/node/.cache:uid=1000,gid=1000
@@ -248,7 +248,7 @@ services:
         SELECT 'CREATE DATABASE fixwell OWNER fixwell_app'
           WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fixwell') \gexec
 
-        -- Each database is open to its owner only; by default every role may connect to any.
+        -- Each role is refused the other's database; by default every role may connect to any.
         REVOKE CONNECT ON DATABASE n8n FROM PUBLIC;
         GRANT CONNECT ON DATABASE n8n TO n8n;
         REVOKE CONNECT ON DATABASE fixwell FROM PUBLIC;

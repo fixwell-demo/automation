@@ -107,7 +107,7 @@ A push to `main` runs CI. When all test jobs pass:
 ## Variables on the server
 
 The server keeps them in the `.env` file of the project. A change takes effect at the next
-deploy.
+deploy, except that `reset` reads `.env` each time it runs.
 
 | Variable                           | What it is                                                                   | How to generate it     |
 | ---------------------------------- | ---------------------------------------------------------------------------- | ---------------------- |
@@ -224,6 +224,9 @@ The reset does not clear:
   still parsed the request by then. The server's policy allows no body-size middleware on the
   project's router, so a cap on the request size for this route has to come from the proxy's
   global configuration or from the CDN in front of it.
-- If the deployment is rolled back to a version without the intake, the intake workflow stays
-  published in the database while the `egress` service is gone. Unpublish it by hand in the
-  editor: otherwise inquiries are accepted and then fail.
+- If the deployment is rolled back to an image without the run log, the workflows that the older
+  image does not contain stay published in the database: the run log (`Runs`) and the error handler
+  (`Error handler`), and, in a version without the intake, the inquiry intake (`Inquiry intake`)
+  too. The run log then keeps answering from data that is no longer reset, because the older image
+  has no `reset` service. A left-over intake accepts inquiries and then fails, because the `egress`
+  service is gone. Unpublish these workflows by hand in the editor.

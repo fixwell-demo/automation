@@ -22,7 +22,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.20.8",
+    "@types/node": "^26.6.12",
     "bcryptjs": "^3.0.3",
     "eslint": "^10.17.0",
     "prettier": "^3.10.3",

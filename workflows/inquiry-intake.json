@@ -25,23 +25,14 @@
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000044",
       "name": "Plain request?",
       "notes": "Runs before anything reaches the task runner. A file in a multipart request becomes a binary property, and n8n limits neither its name nor its file name. Refused like an unsigned request.",
+      "onError": "continueRegularOutput",
       "parameters": {
         "conditions": {
           "combinator": "and",
           "conditions": [
             {
               "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000044-a",
-              "leftValue": "={{ String($json.headers?.['content-type'] ?? '').trim().toLowerCase().startsWith('multipart/') }}",
-              "operator": {
-                "operation": "false",
-                "singleValue": true,
-                "type": "boolean"
-              },
-              "rightValue": ""
-            },
-            {
-              "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000044-b",
-              "leftValue": "={{ Object.keys($binary ?? {}).every((key) => key === 'data') }}",
+              "leftValue": "={{ !String($json.headers?.['content-type'] ?? '').trim().toLowerCase().startsWith('multipart/') && Object.keys($binary ?? {}).every((key) => key === 'data') }}",
               "operator": {
                 "operation": "true",
                 "singleValue": true,

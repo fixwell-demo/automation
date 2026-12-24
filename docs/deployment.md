@@ -225,8 +225,8 @@ The reset does not clear:
   project's router, so a cap on the request size for this route has to come from the proxy's
   global configuration or from the CDN in front of it.
 - If the deployment is rolled back to an image without the run log, the workflows that the older
-  image does not contain stay published in the database: the run log (`Runs`) and the error handler
-  (`Error handler`), and, in a version without the intake, the inquiry intake (`Inquiry intake`)
-  too. The run log then keeps answering from data that is no longer reset, because the older image
-  has no `reset` service. A left-over intake accepts inquiries and then fails, because the `egress`
-  service is gone. Unpublish these workflows by hand in the editor.
+  image does not contain stay published in the database: the run log (`Runs`) and the error
+  handler (`Error handler`), and, in a version without the intake, the inquiry intake
+  (`Inquiry intake`) too. The run log then keeps answering from data that is no longer reset,
+  because the older version has no `reset` service. A left-over intake accepts inquiries and then
+  fails, because the `egress` service is gone. Unpublish these workflows by hand in the editor.

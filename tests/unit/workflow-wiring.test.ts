@@ -7,6 +7,7 @@ interface Node {
   name: string;
   type: string;
   onError?: string;
+  disabled?: boolean;
   parameters: { conditions?: { combinator: string; conditions: Condition[] } };
 }
 
@@ -66,7 +67,8 @@ describe('the front of the inquiry intake', () => {
       conditions: [],
     };
     expect(combinator).toBe('and');
-    expect(conditions).toHaveLength(2);
+    // One expression: n8n resolves every condition of a node before it combines them.
+    expect(conditions).toHaveLength(1);
     return conditions.every(({ leftValue, operator }) => {
       const body = /^=\{\{([\s\S]*)\}\}$/.exec(leftValue)?.[1] ?? '';
       // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned expression
@@ -78,7 +80,32 @@ describe('the front of the inquiry intake', () => {
     });
   }
 
+  // A node that is switched off hands its input on, and one that fails without this setting fails
+  // the execution. With it, an If node sends the item to its false output.
+  it('cannot be passed by failing or by being switched off', () => {
+    const gate = nodeNamed(intake, GATE);
+
+    expect(gate?.onError).toBe('continueRegularOutput');
+    expect(gate?.disabled).toBeFalsy();
+  });
+
   const raw = { data: { mimeType: 'application/json' } };
+
+  // Listing the names of very large parts is more than the expression engine has memory for.
+  it('does not look at the binary properties of a multipart request', () => {
+    const untouchable = new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new Error('the keys were listed');
+        },
+      },
+    );
+
+    expect(continues({ 'content-type': 'multipart/form-data; boundary=x' }, untouchable)).toBe(
+      false,
+    );
+  });
 
   it.each<[string, Record<string, string> | undefined, object | undefined]>([
     ['a JSON request', { 'content-type': 'application/json' }, raw],
@@ -134,5 +161,6 @@ describe('the health workflow', () => {
 
     expect(outputs(health, 'Webhook')).toEqual([['Keep nothing of the request']]);
     expect(outputs(health, 'Keep nothing of the request')).toEqual([['Status']]);
+    expect(nodeNamed(health, 'Keep nothing of the request')?.disabled).toBeFalsy();
   });
 });

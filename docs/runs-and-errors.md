@@ -107,8 +107,9 @@ It records one row in `workflow_failures` and posts one message to the Slack cha
 In the local and test stacks, and in the deployment until a real account exists, the mock server
 receives that message. The recording and the alert do not depend on each other: if one fails, the
 other still happens. Neither is retried. If both fail, what remains is the stored execution of the
-workflow that failed and, for an intake run that reached the end, its row in `intake_runs`. A failed
-insert or alert does not fail the error workflow's own run, so nothing of that run is stored.
+workflow that failed and, for an intake run that reached the end, its row in `intake_runs`, if that
+could be written. A failed insert or alert does not fail the error workflow's own run, so nothing of
+that run is stored.
 
 Before the message is stored or sent, the "Describe failure" node treats it as follows. Email
 addresses and long number sequences become `[redacted]`. Unless it is the intake's own message

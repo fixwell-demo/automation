@@ -1,0 +1,33 @@
+{
+  "name": "fixwell-automation",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "lint": "eslint . --max-warnings 0 && tsc --noEmit && prettier --check .",
+    "format": "prettier --write .",
+    "test": "npm run lint:workflows && npm run test:unit && npm run test:integration",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "lint:workflows": "node scripts/lint-workflows.ts",
+    "workflows:import": "sh scripts/import-workflows.sh",
+    "workflows:export": "node scripts/export-workflows.ts",
+    "owner:hash": "node scripts/hash-owner-password.ts",
+    "up": "docker compose up -d --build --wait && sh scripts/import-workflows.sh",
+    "down": "docker compose down"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.8",
+    "bcryptjs": "^3.0.3",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  }
+}

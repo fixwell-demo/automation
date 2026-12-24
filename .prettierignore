@@ -1,0 +1,6 @@
+# Written by serializeWorkflow (scripts/lib/workflow-files.ts), which has its own format
+/workflows/
+package-lock.json
+.*/
+!.github/
+*.local.md

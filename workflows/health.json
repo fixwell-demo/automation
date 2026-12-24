@@ -1,0 +1,52 @@
+{
+  "id": "fixwellHealth0001",
+  "name": "Health",
+  "nodes": [
+    {
+      "id": "6f1c2a54-3b7e-4c19-9a0d-2e8b5f4a7c11",
+      "name": "Webhook",
+      "parameters": {
+        "httpMethod": "GET",
+        "options": {},
+        "path": "health",
+        "responseMode": "lastNode"
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "b83d9e02-5a41-4f6c-8d27-1c9a0e6b3f58"
+    },
+    {
+      "id": "d4a7b0c9-8e12-4a35-b6f4-7021c5d9e3aa",
+      "name": "Status",
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'ok', service: 'fixwell-automation' } }];"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Status",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

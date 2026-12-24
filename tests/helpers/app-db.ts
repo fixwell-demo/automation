@@ -30,6 +30,7 @@ export interface ProcessedEvent {
 // The values below are put into the SQL text, so only these forms are let through.
 const HEX_AND_DASHES = /^[0-9a-f-]+$/;
 const TABLE_NAME = /^[a-z_]+$/;
+const WORKFLOW_ID = /^[A-Za-z0-9]+$/;
 
 function checked(value: string, pattern: RegExp): string {
   if (!pattern.test(value)) throw new Error(`not usable in a query: ${value}`);
@@ -37,12 +38,16 @@ function checked(value: string, pattern: RegExp): string {
 }
 
 /** Over TCP inside the container, where the loopback interface needs no password. */
-async function psql(role: 'fixwell_app' | 'postgres', query: string): Promise<string> {
+async function psql(
+  role: 'fixwell_app' | 'postgres',
+  query: string,
+  database: 'fixwell' | 'n8n' = 'fixwell',
+): Promise<string> {
   const result = await compose(
     inject('stack').env,
     [
       ...['exec', '-T', 'postgres', 'psql', '-h', '127.0.0.1', '-v', 'ON_ERROR_STOP=1'],
-      ...['-U', role, '-d', 'fixwell', '-Atc', query],
+      ...['-U', role, '-d', database, '-Atc', query],
     ],
     CLI_TIMEOUT_MS,
   );
@@ -62,6 +67,30 @@ export function intakeRuns(eventRef?: string): Promise<IntakeRun[]> {
   const where =
     eventRef === undefined ? '' : `WHERE event_ref = '${checked(eventRef, HEX_AND_DASHES)}'`;
   return rows<IntakeRun>(`SELECT * FROM intake_runs ${where} ORDER BY id`);
+}
+
+export interface WorkflowFailure {
+  id: number;
+  at: string;
+  workflow_name: string;
+  execution_id: string;
+  last_node: string;
+  message: string;
+}
+
+/** The failures recorded by the error workflow, oldest first. */
+export function workflowFailures(): Promise<WorkflowFailure[]> {
+  return rows<WorkflowFailure>('SELECT * FROM workflow_failures ORDER BY id');
+}
+
+/**
+ * Every execution of a workflow, from n8n's own database: the REST API does not list a successful
+ * one that is not to be saved, and its row stays until n8n prunes it, much later than a test run.
+ */
+export async function executionCount(workflowId: string): Promise<number> {
+  const id = checked(workflowId, WORKFLOW_ID);
+  const query = `SELECT count(*) FROM execution_entity WHERE "workflowId" = '${id}'`;
+  return Number(await psql('postgres', query, 'n8n'));
 }
 
 export async function processedEvent(id: string): Promise<ProcessedEvent | undefined> {

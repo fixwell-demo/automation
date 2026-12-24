@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { inject } from 'vitest';
 
 import { WEBHOOK_TIMEOUT_MS } from '../integration/env.ts';
-import { INTAKE_WORKFLOW_ID, waitForIdle } from './executions.ts';
+import { ERROR_WORKFLOW_ID, INTAKE_WORKFLOW_ID, waitForIdle } from './executions.ts';
 import { signedHeaders, sign } from './signing.ts';
 
 export interface PostOptions {
@@ -86,14 +86,34 @@ export async function postInquiry(body: unknown, options: PostOptions = {}): Pro
   return { status: response.status, json, text };
 }
 
-// The workflow calls the services after it has answered, so both functions below first wait until
+// The workflow calls the services after it has answered, so the functions below first wait until
 // no execution is left: otherwise a request could be read too early, or arrive after a reset.
+// A failed intake execution is followed by one of the error workflow, which posts to Slack too.
 
-export async function mockRequests(service?: string): Promise<MockRequest[]> {
+async function waitForWorkflows(): Promise<void> {
   await waitForIdle(INTAKE_WORKFLOW_ID);
+  await waitForIdle(ERROR_WORKFLOW_ID);
+}
+
+async function recorded(service?: string): Promise<MockRequest[]> {
   const query = service === undefined ? '' : `?service=${encodeURIComponent(service)}`;
   const response = await fetch(`${inject('stack').mocksUrl}/__control/requests${query}`);
   return ((await response.json()) as { requests: MockRequest[] }).requests;
+}
+
+const isFailureAlert = ({ service, body }: MockRequest): boolean =>
+  service === 'slack' && (body as { channel?: unknown } | null)?.channel === '#automation-alerts';
+
+/** What the intake workflow sent: the alerts of the error workflow are left out. */
+export async function mockRequests(service?: string): Promise<MockRequest[]> {
+  await waitForWorkflows();
+  return (await recorded(service)).filter((request) => !isFailureAlert(request));
+}
+
+/** The alerts of the error workflow. */
+export async function failureAlerts(): Promise<MockRequest[]> {
+  await waitForWorkflows();
+  return (await recorded('slack')).filter(isFailureAlert);
 }
 
 let listening = false;
@@ -119,7 +139,7 @@ async function waitForInquiryWebhook(): Promise<void> {
 
 export async function resetMock(): Promise<void> {
   await waitForInquiryWebhook();
-  await waitForIdle(INTAKE_WORKFLOW_ID);
+  await waitForWorkflows();
   const response = await fetch(`${inject('stack').mocksUrl}/__control/state`, {
     method: 'DELETE',
   });

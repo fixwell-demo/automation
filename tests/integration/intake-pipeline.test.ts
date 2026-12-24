@@ -551,17 +551,19 @@ describe('a message that tries to give instructions', () => {
   });
 
   it('is redacted by the same code wherever it is redacted', () => {
-    const file = readFileSync(join(ROOT, 'workflows/inquiry-intake.json'), 'utf8');
-    const { nodes } = JSON.parse(file) as {
-      nodes: { name: string; parameters: { jsCode?: string } }[];
-    };
-    const [first, second] = ['Build Claude request', 'Read classification'].map((name) => {
+    const block = (workflow: string, name: string): string | undefined => {
+      const file = readFileSync(join(ROOT, 'workflows', workflow), 'utf8');
+      const { nodes } = JSON.parse(file) as {
+        nodes: { name: string; parameters: { jsCode?: string } }[];
+      };
       const code = nodes.find((node) => node.name === name)?.parameters.jsCode ?? '';
       return /\/\/ redaction: begin[\s\S]*?\/\/ redaction: end/.exec(code)?.[0];
-    });
+    };
+    const first = block('inquiry-intake.json', 'Build Claude request');
 
     expect(first).toContain('const redact =');
-    expect(second).toBe(first);
+    expect(block('inquiry-intake.json', 'Read classification')).toBe(first);
+    expect(block('error-handler.json', 'Describe failure')).toBe(first);
   });
 
   it('does not carry the name of the customer to the model', async () => {

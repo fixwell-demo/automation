@@ -1,0 +1,92 @@
+// Reads the executions of a workflow over the REST API the editor uses, as the owner.
+//
+// The intake workflow keeps only failed executions: one that is running is listed, one that
+// succeeds disappears, one that fails stays with status "error". So an execution has ended well
+// when nothing is active any more and no new failed one appeared.
+import { setTimeout as sleep } from 'node:timers/promises';
+import { inject } from 'vitest';
+
+import type {} from '../integration/env.ts';
+
+export const INTAKE_WORKFLOW_ID = 'fixwellIntake0001';
+
+const ACTIVE = ['new', 'running', 'waiting'];
+// Longer than a pipeline whose every external call is retried.
+export const IDLE_TIMEOUT_MS = 60_000;
+const POLL_MS = 100;
+
+export interface Execution {
+  id: string;
+  workflowId: string;
+  status: string;
+  startedAt: string | null;
+  stoppedAt: string | null;
+}
+
+let session: Promise<string> | undefined;
+
+async function login(): Promise<string> {
+  const { n8nUrl, ownerEmail, ownerPassword } = inject('stack');
+  const response = await fetch(`${n8nUrl}/rest/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ emailOrLdapLoginId: ownerEmail, password: ownerPassword }),
+  });
+  await response.body?.cancel();
+  if (response.status !== 200) throw new Error(`owner login: status ${String(response.status)}`);
+  return response.headers
+    .getSetCookie()
+    .map((cookie) => cookie.split(';')[0])
+    .join('; ');
+}
+
+/** The `data` member of the answer. Logs in once per test file. */
+async function get(path: string): Promise<unknown> {
+  session ??= login();
+  const response = await fetch(`${inject('stack').n8nUrl}${path}`, {
+    headers: { cookie: await session },
+  });
+  if (response.status !== 200) throw new Error(`GET ${path}: status ${String(response.status)}`);
+  return ((await response.json()) as { data: unknown }).data;
+}
+
+async function executions(workflowId: string, status?: string[]): Promise<Execution[]> {
+  const filter = JSON.stringify({ workflowId, ...(status === undefined ? {} : { status }) });
+  const data = await get(`/rest/executions?filter=${encodeURIComponent(filter)}&limit=50`);
+  return (data as { results: Execution[] }).results;
+}
+
+/** The newest execution n8n still has: a running or a failed one, never a successful one. */
+export async function latestExecution(workflowId: string): Promise<Execution | undefined> {
+  const all = await executions(workflowId);
+  return all.sort((a, b) => Number(b.id) - Number(a.id))[0];
+}
+
+export function activeExecutions(workflowId: string): Promise<Execution[]> {
+  return executions(workflowId, ACTIVE);
+}
+
+/** Resolves once no execution of the workflow is queued or running. */
+export async function waitForIdle(workflowId: string): Promise<void> {
+  const deadline = Date.now() + IDLE_TIMEOUT_MS;
+  while ((await activeExecutions(workflowId)).length > 0) {
+    if (Date.now() >= deadline) {
+      throw new Error(`${workflowId} still running after ${String(IDLE_TIMEOUT_MS)} ms`);
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+/** The error message of a failed execution. */
+export async function executionError(id: string): Promise<string> {
+  const { data } = (await get(`/rest/executions/${id}`)) as { data: string };
+  // The "flatted" format: a table of values in which objects refer to each other by index.
+  const table = JSON.parse(data) as unknown[];
+  const member = (value: unknown, key: string): unknown => {
+    const reference = (value as Record<string, unknown> | undefined)?.[key];
+    return table[Number(reference)];
+  };
+  const message = member(member(member(table[0], 'resultData'), 'error'), 'message');
+  if (typeof message !== 'string') throw new Error(`execution ${id} has no error message`);
+  return message;
+}

@@ -1,8 +1,10 @@
 // Posts to the inquiry webhook of the test stack, and reads what the mock services received.
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { inject } from 'vitest';
 
-import type {} from '../integration/env.ts';
+import { WEBHOOK_TIMEOUT_MS } from '../integration/env.ts';
+import { INTAKE_WORKFLOW_ID, waitForIdle } from './executions.ts';
 import { signedHeaders, sign } from './signing.ts';
 
 export interface PostOptions {
@@ -28,6 +30,7 @@ export interface MockRequest {
   service: string;
   method: string;
   path: string;
+  headers: Record<string, string | undefined>;
   body: unknown;
 }
 
@@ -83,13 +86,40 @@ export async function postInquiry(body: unknown, options: PostOptions = {}): Pro
   return { status: response.status, json, text };
 }
 
+// The workflow calls the services after it has answered, so both functions below first wait until
+// no execution is left: otherwise a request could be read too early, or arrive after a reset.
+
 export async function mockRequests(service?: string): Promise<MockRequest[]> {
+  await waitForIdle(INTAKE_WORKFLOW_ID);
   const query = service === undefined ? '' : `?service=${encodeURIComponent(service)}`;
   const response = await fetch(`${inject('stack').mocksUrl}/__control/requests${query}`);
   return ((await response.json()) as { requests: MockRequest[] }).requests;
 }
 
+let listening = false;
+
+/**
+ * The global setup waits for the health workflow only, and the server can start serving the intake
+ * one a little later. Until then it answers 404; afterwards this unsigned request gets a 401.
+ */
+async function waitForInquiryWebhook(): Promise<void> {
+  const deadline = Date.now() + WEBHOOK_TIMEOUT_MS;
+  while (!listening) {
+    const { status } = await postInquiry('{}', {
+      omitHeaders: ['X-Fixwell-Signature'],
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+    listening = status !== 404;
+    if (!listening) {
+      if (Date.now() >= deadline) throw new Error('the inquiry webhook is not served');
+      await sleep(500);
+    }
+  }
+}
+
 export async function resetMock(): Promise<void> {
+  await waitForInquiryWebhook();
+  await waitForIdle(INTAKE_WORKFLOW_ID);
   const response = await fetch(`${inject('stack').mocksUrl}/__control/state`, {
     method: 'DELETE',
   });

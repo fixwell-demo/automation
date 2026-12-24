@@ -83,6 +83,58 @@ export function workflowFailures(): Promise<WorkflowFailure[]> {
   return rows<WorkflowFailure>('SELECT * FROM workflow_failures ORDER BY id');
 }
 
+type Cell = string | number | boolean | null;
+
+/** A literal for test constants: the values go into the SQL text. */
+const literal = (value: Cell): string =>
+  typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value);
+
+async function insert(table: string, rowsToAdd: Record<string, Cell>[]): Promise<void> {
+  const [first] = rowsToAdd;
+  if (first === undefined) return;
+  const columns = Object.keys(first).map((column) => checked(column, TABLE_NAME));
+  const values = rowsToAdd.map(
+    (row) => `(${columns.map((column) => literal(row[column] ?? null)).join(', ')})`,
+  );
+  await psql(
+    'fixwell_app',
+    `INSERT INTO ${checked(table, TABLE_NAME)} (${columns.join(', ')}) VALUES ${values.join(', ')}`,
+  );
+}
+
+/** A complete, masked row of a successful run; `changes` replaces columns. Test constants only. */
+export function insertIntakeRuns(...changes: Partial<Omit<IntakeRun, 'id'>>[]): Promise<void> {
+  return insert(
+    'intake_runs',
+    changes.map((change) => ({
+      at: new Date().toISOString(),
+      event_ref: '00000000',
+      service_type: 'plumbing',
+      urgency: 'routine',
+      classification_source: 'model',
+      masked_name: 'Test T.',
+      masked_email: 't***@example.com',
+      contact_ok: true,
+      deal_ok: true,
+      slack_ok: true,
+      forward_ok: true,
+      failed_steps: '',
+      duration_ms: 1,
+      result: 'ok',
+      ...change,
+    })),
+  );
+}
+
+/** Test constants only. */
+export function insertFailure(row: Omit<WorkflowFailure, 'id'>): Promise<void> {
+  return insert('workflow_failures', [row]);
+}
+
+export async function emptyRunLog(): Promise<void> {
+  await psql('fixwell_app', 'TRUNCATE intake_runs, workflow_failures');
+}
+
 /**
  * Every execution of a workflow, from n8n's own database: the REST API does not list a successful
  * one that is not to be saved, and its row stays until n8n prunes it, much later than a test run.

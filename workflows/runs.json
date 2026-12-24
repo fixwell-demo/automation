@@ -1,0 +1,484 @@
+{
+  "id": "fixwellRuns000001",
+  "name": "Runs",
+  "nodes": [
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000001",
+      "name": "Webhook",
+      "parameters": {
+        "httpMethod": "GET",
+        "options": {
+          "allowedOrigins": "https://fixwelldemo.com"
+        },
+        "path": "runs",
+        "responseMode": "responseNode"
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "4a9d1f6e-8b27-4c53-a0e4-6d2f7c91b385"
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000002",
+      "name": "Check skill",
+      "parameters": {
+        "jsCode": "// Only \"skill\" is read, and it chooses one of the fixed statements: nothing of the request goes\n// into SQL. A repeated parameter arrives as a list, which is not a slug.\nconst SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;\nconst INTAKE_SKILLS = ['n8n-ai-inquiry-triage', 'hubspot-crm-integration', 'slack-integration'];\nconst FAILURE_SKILL = 'workflow-error-handling';\n\nconst skill = $input.first().json.query?.skill;\nif (typeof skill !== 'string' || skill.length > 64 || !SLUG.test(skill)) {\n  return [{ json: { route: 'invalid' } }];\n}\nif (skill === FAILURE_SKILL) return [{ json: { route: 'failures', skill } }];\nif (INTAKE_SKILLS.includes(skill)) return [{ json: { route: 'intake', skill } }];\nreturn [{ json: { route: 'unknown' } }];\n"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000003",
+      "name": "Route",
+      "parameters": {
+        "options": {},
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "route-intake",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "intake"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              }
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "route-failures",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "failures"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              }
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "route-invalid",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "invalid"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              }
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "route-unknown",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "unknown"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              }
+            }
+          ]
+        }
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000004",
+      "name": "Read intake runs",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5
+        },
+        "query": "SELECT coalesce(json_agg(json_build_object('at', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'service_type', service_type, 'urgency', urgency, 'classification_source', classification_source, 'masked_name', masked_name, 'masked_email', masked_email, 'contact_ok', contact_ok, 'deal_ok', deal_ok, 'slack_ok', slack_ok, 'duration_ms', duration_ms, 'result', result) ORDER BY at DESC, id DESC), '[]'::json) AS rows FROM (SELECT * FROM intake_runs ORDER BY at DESC, id DESC LIMIT 50) AS latest",
+        "resource": "database"
+      },
+      "position": [
+        660,
+        -200
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000005",
+      "name": "Read failures",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5
+        },
+        "query": "SELECT coalesce(json_agg(json_build_object('at', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'workflow_name', workflow_name, 'last_node', last_node, 'message', message) ORDER BY at DESC, id DESC), '[]'::json) AS rows FROM (SELECT * FROM workflow_failures ORDER BY at DESC, id DESC LIMIT 50) AS latest",
+        "resource": "database"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000006",
+      "name": "Format",
+      "parameters": {
+        "jsCode": "// The answer is public: only the columns named here are read from a row.\nconst MAX_LENGTH = 500;\n// The only stored failure message that is shown as it is: the intake's own, which names its steps.\nconst OWN_FAILURE = /^intake completed with failures: [a-z_]+(, [a-z_]+)*$/;\nconst MASKED_EMAIL = /^.\\*\\*\\*@/u;\nconst UNMASKED_NAME = /[@\\p{Nd}]/u;\n\nconst { skill } = $('Check skill').first().json;\nconst { rows } = $input.first().json;\n// A query that could not start passes its input on instead of a result.\nif (!Array.isArray(rows)) return [{ json: { available: false } }];\n\nconst cut = (text) => [...text].slice(0, MAX_LENGTH).join('');\nconst outcome = (ok) => (ok === true ? 'ok' : 'failed');\n\nconst outputs = {\n  'n8n-ai-inquiry-triage': (row) =>\n    `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`,\n  'hubspot-crm-integration': (row) =>\n    `contact ${outcome(row.contact_ok)}, deal ${row.deal_ok === null ? 'skipped' : outcome(row.deal_ok)}`,\n  'slack-integration': (row) => `alert ${row.slack_ok === true ? 'posted' : 'failed'}`,\n};\n\nconst intakeRun = (row) => ({\n  at: row.at,\n  input: cut(`${row.service_type} inquiry from ${row.masked_name} (${row.masked_email})`),\n  output: cut(outputs[skill](row)),\n  duration_ms: row.duration_ms,\n  result: row.result,\n});\n\nconst failureRun = (row) => ({\n  at: row.at,\n  input: cut(`${row.workflow_name}: ${row.last_node}`),\n  output: cut(OWN_FAILURE.test(row.message) ? row.message : `unhandled error in ${row.last_node}`),\n  duration_ms: 0,\n  result: 'error',\n});\n\n// A second guard behind the intake's masking: a row that does not look masked is not published.\nconst looksMasked = (row) =>\n  MASKED_EMAIL.test(row.masked_email) && !UNMASKED_NAME.test(row.masked_name);\n\nconst runs =\n  skill === 'workflow-error-handling'\n    ? rows.map(failureRun)\n    : rows.filter(looksMasked).map(intakeRun);\n\nreturn [{ json: { available: true, body: { skill, runs } } }];\n"
+      },
+      "position": [
+        880,
+        -100
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000007",
+      "name": "Rows read?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "available",
+              "leftValue": "={{ $json.available }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1100,
+        -100
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000008",
+      "name": "Respond 200",
+      "parameters": {
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "public, max-age=30"
+              }
+            ]
+          }
+        },
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}"
+      },
+      "position": [
+        1320,
+        -200
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000009",
+      "name": "Respond 400",
+      "parameters": {
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        },
+        "respondWith": "json",
+        "responseBody": "{\"error\":\"invalid_skill\"}"
+      },
+      "position": [
+        660,
+        200
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000010",
+      "name": "Respond 404",
+      "parameters": {
+        "options": {
+          "responseCode": 404,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        },
+        "respondWith": "json",
+        "responseBody": "{\"error\":\"unknown_skill\"}"
+      },
+      "position": [
+        660,
+        400
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000011",
+      "name": "Respond 503",
+      "parameters": {
+        "options": {
+          "responseCode": 503,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        },
+        "respondWith": "json",
+        "responseBody": "{\"error\":\"temporarily_unavailable\"}"
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    }
+  ],
+  "connections": {
+    "Check skill": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Route",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Format": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Rows read?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Read failures": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Format",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 503",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Read intake runs": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Format",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 503",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Read intake runs",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Read failures",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 400",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 404",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Rows read?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond 200",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 503",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Check skill",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "errorWorkflow": "fixwellErrors0001",
+    "executionOrder": "v1",
+    "executionTimeout": 30,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  }
+}

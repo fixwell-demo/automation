@@ -354,7 +354,7 @@ describe('the copies in the shared contracts folder', () => {
   // That folder sits outside this repository, so it is compared only where its place is given.
   const shared = process.env.FIXWELL_LAB_CONTRACTS;
 
-  it.for(['inquiry.created.json', 'inquiry.triaged.json'])(
+  it.for(['inquiry.created.json', 'inquiry.triaged.json', 'runs.schema.json'])(
     '%s is byte-for-byte the same',
     (file, { skip }) => {
       if (!shared) skip('FIXWELL_LAB_CONTRACTS is not set');

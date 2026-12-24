@@ -50,7 +50,12 @@ describe('workflow export and import', () => {
 
       const content = (path?: string): [string, string][] =>
         workflowFiles(path).map(({ fileName, text }) => [fileName, text]);
-      expect(content().map(([fileName]) => fileName)).toContain('error-handler.json');
+      expect(content().map(([fileName]) => fileName)).toEqual([
+        'error-handler.json',
+        'health.json',
+        'inquiry-intake.json',
+        'runs.json',
+      ]);
       expect(content(directory)).toEqual(content());
     },
     EXPORT_TIMEOUT_MS + 10_000,

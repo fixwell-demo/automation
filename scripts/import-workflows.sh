@@ -19,31 +19,9 @@ n8n_cli() {
   docker compose exec -T n8n n8n "$@" </dev/null 2>&1
 }
 
-# Prints "<file> <id>" for every workflow the container imports.
-# A function, because bash 3.2 (the sh of macOS) cannot parse this here-document inside $( ).
-list_ids() {
-  docker compose exec -T n8n sh -s <<'EOF'
-set -eu
-for file in /workflows/*.json; do
-  if [ ! -e "$file" ]; then
-    echo 'no .json file in /workflows' >&2
-    exit 1
-  fi
-  # Two spaces of indent is the top level in the normalised format.
-  id=$(sed -n 's/^  "id": "\([A-Za-z0-9]\{8,32\}\)",\{0,1\}$/\1/p' "$file")
-  case $id in
-    '' | *[!A-Za-z0-9]*)
-      echo "$file: expected exactly one top-level \"id\" line" >&2
-      exit 1
-      ;;
-  esac
-  printf '%s %s\n' "$file" "$id"
-done
-EOF
-}
-
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
+[ -f scripts/lib/workflow-ids.sh ] || fail "scripts/lib/workflow-ids.sh is missing"
 
 timeout=${PUBLISH_TIMEOUT_SECONDS:-60}
 # A leading zero would be read as octal by the arithmetic below.
@@ -52,7 +30,12 @@ case $timeout in
 esac
 
 # The ids are read before anything changes, so a bad file stops the run early.
-listing=$(list_ids) || fail "could not read the workflow ids from the n8n container"
+# The function is sent into the container and run there on the directory it imports.
+listing=$({
+  echo 'set -eu'
+  cat scripts/lib/workflow-ids.sh
+  echo 'list_ids /workflows'
+} | docker compose exec -T n8n sh -s) || fail "could not read the workflow ids from the n8n container"
 ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 # An import without ids to publish would leave every workflow unpublished and still succeed.
 [ -n "$ids" ] || fail "no workflow ids were read from the n8n container"

@@ -1,0 +1,5 @@
+# Used by deploy/Dockerfile: only what the image copies.
+*
+!deploy/start.sh
+!scripts/lib/workflow-ids.sh
+!workflows/*.json

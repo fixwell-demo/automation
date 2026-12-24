@@ -31,8 +31,10 @@ each part.
 | Sending domain with SPF, DKIM and DMARC                        | planned                                                                                          |
 | Error workflow, retries and a tested failure path              | planned                                                                                          |
 
-Nothing is deployed yet. `showcase.yml` lists each feature and, once it is live, its
-address, how to try it, and where its source and tests are.
+Deployment to `flows.fixwelldemo.com` is automated from `main`
+([docs/deployment.md](docs/deployment.md)). `showcase.yml` lists each feature and marks it
+`live` once it has been checked there, with its address, how to try it, and where its source
+and tests are.
 
 ## Inquiry intake
 
@@ -107,6 +109,12 @@ the two host ports with `COMPOSE_SUBNET` (default `10.213.178.0/24`), `N8N_HOST_
 (default `5678`) and `MOCKS_HOST_PORT` (default `8089`). If you change `N8N_HOST_PORT`, set
 `N8N_WEBHOOK_URL` (default `http://localhost:5678/`) to match, or the editor shows webhook
 addresses on the old port.
+
+## Deployment
+
+CI builds an image with the workflows inside and deploys it with `deploy/compose.yml`. Only the
+production webhooks are public. [docs/deployment.md](docs/deployment.md) lists the variables the
+server needs and how to test the deployment locally.
 
 ## Tests
 

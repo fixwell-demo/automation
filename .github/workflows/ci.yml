@@ -35,6 +35,11 @@ jobs:
           N8N_ENCRYPTION_KEY: not-a-secret-ci-config-check
           N8N_RUNNERS_AUTH_TOKEN: not-a-secret-ci-config-check
           N8N_INSTANCE_OWNER_PASSWORD_HASH: not-a-real-hash-ci-config-check
+          INBOUND_HMAC_SECRET: not-a-secret-ci-config-check
+          OPS_APP_HMAC_SECRET: not-a-secret-ci-config-check
+          ANTHROPIC_API_KEY: not-a-secret-ci-config-check
+          HUBSPOT_ACCESS_TOKEN: not-a-secret-ci-config-check
+          SLACK_BOT_TOKEN: not-a-secret-ci-config-check
 
   unit:
     runs-on: ubuntu-24.04

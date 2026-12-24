@@ -16,8 +16,9 @@
     "lint:workflows": "node scripts/lint-workflows.ts",
     "workflows:import": "sh scripts/import-workflows.sh",
     "workflows:export": "node scripts/export-workflows.ts",
+    "credentials:import": "sh scripts/import-credentials.sh",
     "owner:hash": "node scripts/hash-owner-password.ts",
-    "up": "docker compose up -d --build --wait && sh scripts/import-workflows.sh",
+    "up": "docker compose up -d --build --wait && sh scripts/import-credentials.sh && sh scripts/import-workflows.sh",
     "down": "docker compose down"
   },
   "devDependencies": {

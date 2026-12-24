@@ -30,6 +30,18 @@ interface RecordedRequest {
   body: unknown;
 }
 
+/** A rule as the control API takes it. */
+export interface RuleInput {
+  service: string;
+  method?: string;
+  path?: string;
+  status?: number;
+  headers?: Record<string, string>;
+  body?: unknown;
+  delayMs?: number;
+  times?: number;
+}
+
 interface Rule {
   id: string;
   service: string;
@@ -69,13 +81,15 @@ function parseHeaders(value: unknown): Record<string, string> {
   );
 }
 
-function parseRule(raw: string): Rule {
-  let input: unknown;
+function parseJson(raw: string): unknown {
   try {
-    input = JSON.parse(raw);
+    return JSON.parse(raw) as unknown;
   } catch {
     throw new InvalidRule('body must be JSON');
   }
+}
+
+function parseRule(input: unknown): Rule {
   if (!isObject(input)) throw new InvalidRule('body must be a JSON object');
   // A misspelt field would otherwise silently widen or neuter the rule.
   const unknownField = Object.keys(input).find((key) => !RULE_FIELDS.has(key));
@@ -112,6 +126,19 @@ function parseRule(raw: string): Rule {
     delayMs,
     times,
   };
+}
+
+function parseDefaultRule(input: RuleInput): Rule {
+  if (input.times !== undefined) throw new InvalidRule('a default rule cannot have times');
+  return parseRule(input);
+}
+
+function matches(rule: Rule, service: string, method: string, path: string): boolean {
+  return (
+    rule.service === service &&
+    (rule.method === undefined || rule.method === method) &&
+    (rule.path === undefined || rule.path === path)
+  );
 }
 
 /** Resolves to null when the body is over the limit. */
@@ -167,19 +194,19 @@ function send(
     .end(raw ? body : JSON.stringify(body));
 }
 
-export function createMockApp(options: { maxBodyBytes?: number } = {}): http.Server {
+export function createMockApp(
+  options: { maxBodyBytes?: number; defaultRules?: RuleInput[] } = {},
+): http.Server {
+  // Behind the programmed rules, and out of reach of the control API.
+  const defaults = (options.defaultRules ?? []).map(parseDefaultRule);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   let requests: RecordedRequest[] = [];
   let rules: Rule[] = []; // newest first
 
   function takeRule(service: string, method: string, path: string): Rule | undefined {
-    const rule = rules.find(
-      (r) =>
-        r.service === service &&
-        (r.method === undefined || r.method === method) &&
-        (r.path === undefined || r.path === path),
-    );
-    if (rule?.times !== undefined) {
+    const rule = rules.find((r) => matches(r, service, method, path));
+    if (!rule) return defaults.find((r) => matches(r, service, method, path));
+    if (rule.times !== undefined) {
       rule.times -= 1;
       if (rule.times === 0) rules = rules.filter((r) => r !== rule);
     }
@@ -201,7 +228,7 @@ export function createMockApp(options: { maxBodyBytes?: number } = {}): http.Ser
       case 'POST /rules': {
         let rule: Rule;
         try {
-          rule = parseRule(raw);
+          rule = parseRule(parseJson(raw));
         } catch (error) {
           if (!(error instanceof InvalidRule)) throw error;
           send(res, 400, { error: error.message });

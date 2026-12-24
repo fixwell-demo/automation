@@ -1,0 +1,113 @@
+// scripts/import-credentials.sh against a stand-in for `docker`: the script sent into the
+// container is run for real, with a stand-in for `n8n`.
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { ROOT, run, type Result } from '../integration/env.ts';
+
+const DOCKER_STUB = `#!/bin/sh
+printf '%s\\n' "$*" >>"$STUB_LOG"
+if [ "$*" != 'compose exec -T n8n sh -s' ]; then
+  echo "stub: unexpected call: $*" >&2
+  exit 64
+fi
+sed "s#/fixwell/#$STUB_BUILDER/#g" | sh -s
+`;
+
+// Records the file it was given; on failure it echoes the content, as a worst case.
+const N8N_STUB = `#!/bin/sh
+printf 'n8n %s\\n' "$1" >>"$STUB_LOG"
+file=\${2#--input=}
+printf '%s' "$file" >"$STUB_LOG.input"
+ls -l "$file" | cut -c1-10 >"$STUB_LOG.mode"
+if [ "$STUB_IMPORT_EXIT" != 0 ]; then
+  echo 'stub: import refused'
+  cat "$file"
+fi
+exit "$STUB_IMPORT_EXIT"
+`;
+
+// Recognisable stand-ins, not real values.
+const SECRETS = {
+  INBOUND_HMAC_SECRET: 'value-of-inbound',
+  OPS_APP_HMAC_SECRET: 'value-of-ops',
+  ANTHROPIC_API_KEY: 'value-of-claude',
+  HUBSPOT_ACCESS_TOKEN: 'value-of-hubspot',
+  SLACK_BOT_TOKEN: 'value-of-slack',
+};
+
+describe('import-credentials.sh', { timeout: 30_000 }, () => {
+  let directory: string;
+  let log: string;
+
+  const importCredentials = (stub: Record<string, string> = {}): Promise<Result> =>
+    run(
+      'sh',
+      ['scripts/import-credentials.sh'],
+      {
+        ...process.env,
+        ...SECRETS,
+        PATH: `${directory}${delimiter}${process.env['PATH'] ?? ''}`,
+        STUB_LOG: log,
+        STUB_BUILDER: join(ROOT, 'scripts/n8n'),
+        STUB_IMPORT_EXIT: '0',
+        ...stub,
+      },
+      20_000,
+    );
+
+  const inputFile = (): string => readFileSync(`${log}.input`, 'utf8');
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'fixwell-credentials-'));
+    log = join(directory, 'calls.log');
+    writeFileSync(log, '');
+    writeFileSync(join(directory, 'docker'), DOCKER_STUB, { mode: 0o755 });
+    writeFileSync(join(directory, 'n8n'), N8N_STUB, { mode: 0o755 });
+  });
+
+  afterEach(() => {
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('imports from a private temporary file, removes it and prints ids and types', async () => {
+    const result = await importCredentials();
+
+    // Exact output: run() would turn a leaked value into ***.
+    expect(result).toEqual({
+      code: 0,
+      stdout: [
+        'imported fixwellCredHmacIn1 (crypto)',
+        'imported fixwellCredHmacOp1 (crypto)',
+        'imported fixwellCredClaude1 (anthropicApi)',
+        'imported fixwellCredHubspt1 (hubspotAppToken)',
+        'imported fixwellCredSlack01 (slackApi)',
+        '',
+      ].join('\n'),
+      stderr: '',
+    });
+    expect(readFileSync(`${log}.mode`, 'utf8').trim()).toBe('-rw-------');
+    expect(existsSync(inputFile())).toBe(false);
+  });
+
+  it('propagates a failed import, masked, and still removes the file', async () => {
+    const result = await importCredentials({ STUB_IMPORT_EXIT: '3' });
+
+    expect(result.code).toBe(3);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('stub: import refused');
+    expect(result.stderr).toContain('"hmacSecret":"[masked]"');
+    expect(existsSync(inputFile())).toBe(false);
+  });
+
+  it('stops before the import when a variable is empty', async () => {
+    const result = await importCredentials({ HUBSPOT_ACCESS_TOKEN: '' });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('HUBSPOT_ACCESS_TOKEN is not set or empty\n');
+    expect(readFileSync(log, 'utf8')).not.toContain('n8n import:credentials');
+  });
+});

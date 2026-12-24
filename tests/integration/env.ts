@@ -44,6 +44,11 @@ const SECRET_VARIABLES = [
   'N8N_ENCRYPTION_KEY',
   'N8N_RUNNERS_AUTH_TOKEN',
   'N8N_INSTANCE_OWNER_PASSWORD_HASH',
+  'INBOUND_HMAC_SECRET',
+  'OPS_APP_HMAC_SECRET',
+  'ANTHROPIC_API_KEY',
+  'HUBSPOT_ACCESS_TOKEN',
+  'SLACK_BOT_TOKEN',
 ];
 
 /** Masks the secrets of `env`, and any `others`, in text that may end up in the test output. */
@@ -72,6 +77,11 @@ export async function createStack(): Promise<Stack> {
       // Set explicitly so that a local .env cannot change who the tests log in as.
       N8N_INSTANCE_OWNER_EMAIL: ownerEmail,
       N8N_INSTANCE_OWNER_PASSWORD_HASH: await hash(ownerPassword, 10),
+      INBOUND_HMAC_SECRET: secret(),
+      OPS_APP_HMAC_SECRET: secret(),
+      ANTHROPIC_API_KEY: secret(),
+      HUBSPOT_ACCESS_TOKEN: secret(),
+      SLACK_BOT_TOKEN: secret(),
     },
     n8nUrl: N8N_URL,
     mocksUrl: MOCKS_URL,

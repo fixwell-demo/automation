@@ -50,6 +50,18 @@ services:
       N8N_INSTANCE_OWNER_LAST_NAME: Owner
       N8N_INSTANCE_OWNER_PASSWORD_HASH: ${N8N_INSTANCE_OWNER_PASSWORD_HASH:?set N8N_INSTANCE_OWNER_PASSWORD_HASH in .env, see npm run owner:hash}
 
+      # Secrets of the called services, turned into n8n credentials by scripts/import-credentials.sh.
+      # Workflows cannot read them: n8n blocks $$env access.
+      INBOUND_HMAC_SECRET: ${INBOUND_HMAC_SECRET:?set INBOUND_HMAC_SECRET in .env}
+      OPS_APP_HMAC_SECRET: ${OPS_APP_HMAC_SECRET:?set OPS_APP_HMAC_SECRET in .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:?set HUBSPOT_ACCESS_TOKEN in .env}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:?set SLACK_BOT_TOKEN in .env}
+
+      # Workflows may not call private addresses, except the one host all outbound calls go to.
+      N8N_SSRF_PROTECTION_ENABLED: 'true'
+      N8N_SSRF_ALLOWED_HOSTNAMES: egress
+
       N8N_RUNNERS_MODE: external
       N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN:?set N8N_RUNNERS_AUTH_TOKEN in .env}
@@ -77,6 +89,7 @@ services:
     volumes:
       - n8n-data:/home/node/.n8n
       - ./workflows:/workflows:ro
+      - ./scripts/n8n:/fixwell:ro
     ports:
       - 127.0.0.1:${N8N_HOST_PORT:-5678}:5678
     healthcheck:
@@ -102,6 +115,9 @@ services:
     build: ./mocks
     ports:
       - 127.0.0.1:${MOCKS_HOST_PORT:-8089}:8080
+    networks:
+      default:
+        aliases: [egress]
 
 volumes:
   postgres-data:

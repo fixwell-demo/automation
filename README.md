@@ -47,8 +47,9 @@ operations app. Locally, the mock server answers for all of these services.
 
 ## Run log and errors
 
-Accepted inquiries are recorded with masked values, failed executions are recorded and announced
-on Slack, and a public read-only endpoint serves both lists.
+Inquiries that get through the pipeline are recorded with masked values. Failed executions of the
+intake and the run log are recorded and announced to Slack (the mock server locally), within stated
+limits. A public read-only endpoint serves both lists.
 [What is stored, the error workflow, the run log and the reset](docs/runs-and-errors.md).
 
 ## Running it locally
@@ -146,18 +147,19 @@ It runs three layers in order:
 - Workflow lint (`npm run lint:workflows`): the committed workflow files are in normalised
   form and pass the checks for embedded credentials, known token formats, literal values
   under secret-looking keys, and email addresses outside `example.com`.
-- Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint
-  including its command line, the event contracts and the table of inquiry cases (with a test
-  that the cases notice every rule of the contract), the signing helper, the credential
-  builder, the failure paths of the import scripts against a stub `docker`, and the masking of
-  secrets in test output. They do not need Docker.
-- Integration tests (`npm run test:integration`): start the real stack with generated
-  secrets. They check health, authentication on the editor API, which parts of the
-  public API are switched off, the imported and published webhook, request recording by the mock server, a
-  database role without superuser rights, non-root containers, loopback-only ports, the
-  imported credentials, the outbound address rules and the export round trip. The gate and
-  pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed events and
-  check the answers and what the mock server received.
+- Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint including its
+  command line, the event contracts and the table of inquiry cases (with a test that the cases
+  notice every rule of the contract), the signing helper, the credential builder, the migration
+  runner, the reset, the Code nodes of the error workflow and the run log, the deployment files, the
+  failure paths of the import scripts against a stub `docker`, and the masking of secrets in test
+  output. They do not need Docker.
+- Integration tests (`npm run test:integration`): start the real stack with generated secrets. They
+  check health, authentication on the editor API, which parts of the public API are switched off,
+  the imported and published webhook, request recording by the mock server, a database role without
+  superuser rights, non-root containers, loopback-only ports, the imported credentials, the outbound
+  address rules, the export round trip, the application database, the error workflow and the run
+  log. The gate and pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed
+  events and check the answers and what the mock server received.
 
 The integration run needs Docker and takes a few minutes once the images are downloaded.
 It uses a fixed project name and fixed ports, so run one at a time; a run that was

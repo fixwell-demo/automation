@@ -61,7 +61,8 @@ for every content type belongs to the reverse proxy, and there is none yet.
    with 422.
 3. **Check for a duplicate** by event id. A repeat is answered with 200 and goes no further.
 4. **Respond** 202. Everything below happens after the sender has its answer.
-5. **Mask** the name, email address and phone number, for the alert and the deal name.
+5. **Mask** the name, email address and phone number, for the alert, the deal name and the run
+   record.
 6. **Classify** with Claude: `POST http://egress:8080/anthropic/v1/messages`.
 7. **Write to the CRM**: upsert the contact by email address
    (`POST http://egress:8080/hubspot/crm/v3/objects/contacts/batch/upsert`), then create a deal
@@ -116,14 +117,14 @@ operations app.
 
 ## Privacy rules
 
-| Destination     | What it receives                                                                                                                                                           |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude          | selected service; message with email addresses, phone-like numbers and name words redacted                                                                                 |
-| HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                                             |
-| HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage |
-| Slack           | **masked** name, email and phone; service type, urgency, the model's summary (redacted, see below); notes; the event id and the deal link in the buttons                   |
-| Operations app  | the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                          |
-| Run log         | **masked** name and email; service type, urgency, classification source; outcome of each step; first eight characters of the event id; duration                            |
+| Destination     | What it receives                                                                                                                                                                                                                                                                                |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude          | selected service; message with email addresses, phone-like numbers and name words redacted                                                                                                                                                                                                      |
+| HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                                                                                                                                                                  |
+| HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage                                                                                                                      |
+| Slack           | **masked** name, email and phone; service type, urgency, the model's summary (redacted, see below); notes; the event id and the deal link in the buttons; for a failed execution, an alert to `#automation-alerts` with the [error message, partly redacted](runs-and-errors.md#error-workflow) |
+| Operations app  | the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                                                                                                                                               |
+| Run log         | **masked** name and email; service type, urgency, classification source; outcome of each step; first eight characters of the event id; duration                                                                                                                                                 |
 
 When the classification is a fallback, the deal description holds the start of the redacted
 message. Slack does not show it.
@@ -143,6 +144,8 @@ Masking, for the alert, the deal name and the [run log](runs-and-errors.md):
 - **Phone**: only digits, spaces and `+ ( ) - . /` are kept, and every digit but the last two
   becomes `*`. With fewer than four digits it shows `given, not shown`. A missing phone shows
   `not given`.
+
+The public run log shows no phone number, and shows the email domain only when it is `example.com`.
 
 Redaction, applied to the message sent to Claude, to the model's summary and to the fallback
 summary alike:
@@ -183,15 +186,15 @@ The whole execution is limited to 180 seconds. The deal create is not retried, b
 it after a slow answer could make a second deal. A Slack answer with a success status but without
 `ok: true` counts as a failure and is not retried.
 
-| What fails                              | What still runs                                                                       | How the execution ends         |
-| --------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
-| Claude                                  | everything, with the fallback; the alert says so                                      | success                        |
-| HubSpot contact                         | alert (`CRM sync failed`) and forward, with both CRM ids `null`; no deal is attempted | error naming `hubspot_contact` |
-| HubSpot deal                            | alert (`CRM sync failed`) and forward, with the contact id only                       | error naming `hubspot_deal`    |
-| Slack (error status or `ok` not `true`) | forward                                                                               | error naming `slack`           |
-| Operations app, after all attempts      | every other step has already run                                                      | error naming `ops_app`         |
-| Run record                              | every other step has already run; the run is missing from the run log                 | error naming `run_log`         |
-| Several of these                        | all remaining steps                                                                   | error naming each failed step  |
+| What fails                              | What still runs                                                                       | How the execution ends                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Claude                                  | everything, with the fallback; the alert says so                                      | success                                                      |
+| HubSpot contact                         | alert (`CRM sync failed`) and forward, with both CRM ids `null`; no deal is attempted | error naming `hubspot_contact`                               |
+| HubSpot deal                            | alert (`CRM sync failed`) and forward, with the contact id only                       | error naming `hubspot_deal`                                  |
+| Slack (error status or `ok` not `true`) | forward                                                                               | error naming `slack`                                         |
+| Operations app, after all attempts      | every other step has already run                                                      | error naming `ops_app`                                       |
+| Run record                              | every other step has already run; the run is missing from the run log                 | error naming `run_log`                                       |
+| Several of these                        | all remaining steps                                                                   | error naming each failed step (a Claude fallback is not one) |
 
 The error message reads `intake completed with failures: ` followed by the step names.
 

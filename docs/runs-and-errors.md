@@ -19,8 +19,9 @@ refused or duplicate request writes none, and neither does an execution that bre
 
 ### Masking in the run log
 
-`intake_runs` holds no clear name or email address, and no phone number, message, summary or
-postcode. The "Mask" node of the intake decides what is left:
+`intake_runs` holds no full name or email address as submitted (see below for what is left of them),
+and no phone number, message, summary or postcode. The "Mask" node of the intake decides what is
+left:
 
 - **Name**: the first word and the initial of the last one (`Dana Reyes` is stored as `Dana R.`).
   The exact rule is in [the intake's privacy rules](inquiry-intake.md#privacy-rules). The first
@@ -30,8 +31,8 @@ postcode. The "Mask" node of the intake decides what is left:
   because the sender chooses the domain.
 
 Masking works on the shape of the text. It cannot tell which word of a name is the first name, so
-`Reyes Dana` is stored as `Reyes D.`, and two names typed as one word, or any ordinary word typed
-first, are shown.
+`Reyes Dana` is stored as `Reyes D.`, and when more than one word is typed, the first is shown
+whole, so two names run together (`DanaReyes Q`) or an ordinary word typed first are shown.
 
 The "Format" node of the runs workflow is a second guard: it leaves out a row whose masked name or
 email does not have the shape the intake gives them.
@@ -96,14 +97,16 @@ anything else changes, so a failing migration stops the start.
 ## Error workflow
 
 `workflows/error-handler.json` runs when an execution of the inquiry intake or of the run log
-workflow fails: both name it in `settings.errorWorkflow`. The health workflow does not.
+workflow fails: both name it in `settings.errorWorkflow`. The health workflow does not. This covers
+production executions; runs started by hand in the editor were not examined.
 
 It records one row in `workflow_failures` and posts one message to the Slack channel
-`#automation-alerts` with the workflow name, the last node, the execution id and the error
-message. In the local and test stacks, and in the deployment until a real account exists, the mock
-server receives that message. The recording and the alert do not depend on each other: if one
-fails, the other still happens. Neither is retried. If both fail, the only trace is n8n's stored
-execution.
+`#automation-alerts` with the workflow name, the last node, the execution id and the error message.
+In the local and test stacks, and in the deployment until a real account exists, the mock server
+receives that message. The recording and the alert do not depend on each other: if one fails, the
+other still happens. Neither is retried. If both fail, the only trace is the stored execution of the
+workflow that failed. A failed insert or alert does not fail the error workflow's own run, so
+nothing of that run is stored.
 
 Before the message is stored or sent, the "Describe failure" node treats it as follows. Email
 addresses and long number sequences become `[redacted]`. Unless it is the intake's own message
@@ -124,14 +127,16 @@ Limits:
   in n8n's stored executions. Such a request still stores one failed execution, which counts
   towards the pruning limit.
 - When the task runner is down, the intake fails at its first Code node and the sender gets 500
-  `{"message":"Error in workflow"}` after about 20 seconds
-  (`N8N_RUNNERS_TASK_REQUEST_TIMEOUT`). The event is not recorded as accepted, so it can be sent
-  again. The error workflow needs no runner for its fallback node, "Failure details": it still
-  records and announces the failure, with the message `error details unavailable`.
+  `{"message":"Error in workflow"}`. A Code node waits 20 seconds for a runner
+  (`N8N_RUNNERS_TASK_REQUEST_TIMEOUT`), and the answer was observed after about that long. The event
+  is not recorded as accepted, so it can be sent again. The error workflow needs no runner for its
+  fallback node, "Failure details": it still records and announces the failure, with the message
+  `error details unavailable`.
 - There is no de-duplication or cap on alerts. A fault that fails every execution posts one alert
   per failed execution.
-- The error workflow has no error workflow of its own. Its own failed runs are stored in n8n's
-  history.
+- The error workflow has no error workflow of its own. Its insert, its alert and its "Describe
+  failure" node carry on after an error. A failure of one of its other nodes, such as "Failure
+  details", would fail its run: n8n would store it and nothing would announce it.
 - The run log workflow answers 503 instead of failing when its database query or its Code nodes
   cannot run. Such faults store no execution and raise no alert: only a check from outside would
   notice them.
@@ -175,26 +180,28 @@ With the demo data, one entry of `n8n-ai-inquiry-triage` looks like this:
 }
 ```
 
-| Request                                                     | Status | Body                                  |
-| ----------------------------------------------------------- | ------ | ------------------------------------- |
-| a served skill                                              | 200    | `{"skill":"...","runs":[...]}`        |
-| `skill` missing, repeated, not a slug or over 64 characters | 400    | `{"error":"invalid_skill"}`           |
-| a slug that is not served                                   | 404    | `{"error":"unknown_skill"}`           |
-| the database or the task runner is unavailable              | 503    | `{"error":"temporarily_unavailable"}` |
+| Request                                                                    | Status | Body                                  |
+| -------------------------------------------------------------------------- | ------ | ------------------------------------- |
+| a served skill                                                             | 200    | `{"skill":"...","runs":[...]}`        |
+| `skill` missing, repeated, not a slug or over 64 characters                | 400    | `{"error":"invalid_skill"}`           |
+| a slug that is not served                                                  | 404    | `{"error":"unknown_skill"}`           |
+| the application database cannot be read, or the task runner is unavailable | 503    | `{"error":"temporarily_unavailable"}` |
 
-Another method is not served. Without an `Origin` header n8n answers 404; with one it answers with
-an error of its own. No workflow runs either way.
+The CORS preflight (`OPTIONS`) for a `GET` is answered with 204 and the CORS headers. No other
+method is served. Without an `Origin` header n8n answers 404; with one it answers with an error of
+its own. No workflow runs either way.
 
-- **CORS**: the allowed origin is `https://fixwelldemo.com`. A request from another origin gets
-  the same header naming that origin, so its browser does not hand it the response. This limits
-  browsers only: anyone can fetch the endpoint directly.
+- **CORS**: the allowed origin is `https://fixwelldemo.com`. A request from another origin gets the
+  header with `https://fixwelldemo.com` too, not its own origin, so its browser does not hand it the
+  response. This limits browsers only: anyone can fetch the endpoint directly.
 - **Headers**: `Content-Type: application/json; charset=utf-8`, and `Cache-Control: public,
 max-age=30` on a 200, `no-store` on the others. The former helps only when a cache is in front.
 - **Input**: only `skill` is read. It chooses between fixed SQL statements, so nothing from the
   request reaches SQL.
 - **Request bodies**: a node that runs in n8n's main process keeps only `skill`, before the first
-  Code node. `/webhook/health` likewise keeps nothing of the request. Otherwise a deeply nested
-  JSON body would stall the hand-over to the task runner for 20 seconds per request.
+  Code node. `/webhook/health` likewise keeps nothing of the request. Otherwise a deeply nested JSON
+  body stalls the hand-over to the task runner; this was observed to last until the 20-second runner
+  timeout.
 - **Rate limit**: in the deployment the proxy limits this path per visitor
   ([Deployment](deployment.md#the-proxy)). The local stack has no rate limit.
 
@@ -206,8 +213,9 @@ max-age=30` on a 200, `no-store` on the others. The former helps only when a cac
   table is unusable or locked or the credential is missing.
 - `tests/integration/intake-pipeline.test.ts`: the masked run row and what happens when it cannot
   be written.
-- `tests/integration/error-handler.test.ts`: what is recorded and announced, trigger failures,
-  a refused alert, a failed insert and a stopped task runner.
+- `tests/integration/error-handler.test.ts`: what is recorded and announced, trigger failures, a
+  refused alert, a failed insert and a stopped task runner, during which the run log must answer 503
+  within 25 seconds.
 - `tests/integration/runs.test.ts`: the answers per skill, masking, status codes, headers, other
   methods, request bodies and an unreadable database.
 - `tests/unit/migrate.test.ts`: the migrator and the reset against a stand-in database client.

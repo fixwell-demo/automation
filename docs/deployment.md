@@ -1,10 +1,10 @@
 # Deployment
 
-The stack runs on a shared server behind a reverse proxy (Traefik), with Cloudflare in front.
-The server side and the rules a project has to follow are described in the
-[deploy contract](https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-project.md).
+The stack is built to run on a shared server behind a reverse proxy (Traefik), with Cloudflare in
+front. The server side and the rules a project has to follow are described in the [deploy
+contract](https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-project.md).
 
-## What is deployed
+## What gets deployed
 
 `deploy/compose.yml` defines six services:
 
@@ -148,10 +148,13 @@ made-up values: the mock records the headers it receives.
 single quotes: the hash contains `$`, which Compose would otherwise substitute.
 
 `APP_DB_PASSWORD` is the password of the role that owns the application database. A changed
-`DB_POSTGRESDB_PASSWORD` or `APP_DB_PASSWORD` is applied at the next deploy, because `db-init`
-sets both at every start. It also creates a missing role or database, so a data volume made before
-the application database existed gets it. This differs from the local stack, where the roles are
-created only with a new volume (see the [README](../README.md#running-it-locally)).
+`DB_POSTGRESDB_PASSWORD` or `APP_DB_PASSWORD` is applied at the next deploy, because `db-init` sets
+both at every start. It also creates a missing role or database, so a data volume made before the
+application database existed gets it. This differs from the local stack, where the roles are created
+only with a new volume (see the [README](../README.md#running-it-locally)). `reset` takes
+`APP_DB_PASSWORD` from `.env` when it runs, so deploy right after changing it: until then the reset
+cannot log in.
+
 `N8N_ENCRYPTION_KEY` and
 `POSTGRES_PASSWORD` must be settled before the first deploy, because even a failed first deploy
 keeps its volumes:
@@ -170,7 +173,7 @@ npm run deploy:smoke
 ```
 
 It needs Docker with Compose. It builds the image and starts `deploy/compose.yml` with generated
-secrets and a network of its own. It waits for both webhooks, sends a signed inquiry and checks
+secrets and a network of its own. It waits for the three webhooks, sends a signed inquiry and checks
 that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
 requests for it. It checks that the run log lists the run of that inquiry, serves the failures and
 refuses an unknown skill. It then changes the three application tables, checks that `up` did not

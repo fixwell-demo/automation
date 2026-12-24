@@ -126,7 +126,7 @@ const replacements: [name: string, rule: string, path: string, value: unknown][]
   ['postcode-too-long', 'maxLength', '/data/postcode', 'N'.repeat(17)],
   ['page-url-too-long', 'maxLength', '/data/page_url', urlOfLength(301)],
   ['page-url-relative', 'format', '/data/page_url', '/contact/'],
-  ['page-url-with-space', 'format', '/data/page_url', 'javascript alert'],
+  ['page-url-with-space', 'format', '/data/page_url', 'https://site.fixwelldemo.com/a b'],
   ['occurred-at-without-zone', 'format', '/occurred_at', '2026-12-21T09:15:00'],
   ['occurred-at-date-only', 'format', '/occurred_at', '2026-12-21'],
   ['preferred-date-impossible', 'format', '/data/preferred_date', '2026-02-30'],

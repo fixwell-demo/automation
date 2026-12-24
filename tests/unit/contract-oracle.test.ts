@@ -21,6 +21,7 @@ const removable = ['additionalProperties', 'const', 'enum', 'type', 'format', ..
 const known = [...annotations, ...removable, 'required', 'properties'];
 
 interface Mutant {
+  rule: string;
   label: string;
   schema: Schema;
 }
@@ -36,15 +37,15 @@ function mutantsOf(path: string[]): Mutant[] {
   if (unknown.length > 0) throw new Error(`${where}: unhandled keyword ${unknown.join(', ')}`);
 
   const mutants: Mutant[] = [];
-  const mutate = (label: string, change: (target: Schema) => void): void => {
+  const mutate = (rule: string, label: string, change: (target: Schema) => void): void => {
     const schema = structuredClone(contract);
     change(nodeAt(schema, path));
-    mutants.push({ label: `${where}: ${label}`, schema });
+    mutants.push({ rule, label: `${where}: ${label}`, schema });
   };
 
   for (const keyword of removable) {
     if (keyword in node) {
-      mutate(`no ${keyword}`, (target) => {
+      mutate(keyword, `no ${keyword}`, (target) => {
         Reflect.deleteProperty(target, keyword);
       });
     }
@@ -53,7 +54,7 @@ function mutantsOf(path: string[]): Mutant[] {
     const members = node[keyword];
     if (!Array.isArray(members)) continue;
     for (const member of members as unknown[]) {
-      mutate(`${keyword} without ${JSON.stringify(member)}`, (target) => {
+      mutate(`${keyword} member`, `${keyword} without ${JSON.stringify(member)}`, (target) => {
         target[keyword] = members.filter((other) => other !== member);
       });
     }
@@ -62,13 +63,13 @@ function mutantsOf(path: string[]): Mutant[] {
     const bound = node[keyword];
     if (typeof bound !== 'number') continue;
     for (const step of [-1, 1]) {
-      mutate(`${keyword} ${String(bound + step)}`, (target) => {
+      mutate(keyword, `${keyword} ${String(bound + step)}`, (target) => {
         target[keyword] = bound + step;
       });
     }
   }
   if (node.type === 'integer') {
-    mutate('type number', (target) => {
+    mutate('integer widened', 'type number', (target) => {
       target.type = 'number';
     });
   }
@@ -76,6 +77,23 @@ function mutantsOf(path: string[]): Mutant[] {
   const properties = isObject(node.properties) ? Object.keys(node.properties) : [];
   return [...mutants, ...properties.flatMap((key) => mutantsOf([...path, key]))];
 }
+
+// Per rule class. A change to the contract has to be repeated here on purpose, and a walker
+// that stops generating a class cannot pass by having nothing left to kill.
+const expectedCounts = {
+  'required member': 12,
+  additionalProperties: 2,
+  const: 4,
+  enum: 1,
+  'enum member': 5,
+  type: 12,
+  'type member': 8,
+  'integer widened': 1,
+  minLength: 6,
+  maxLength: 18,
+  minimum: 3,
+  format: 5,
+};
 
 const compile = (schema: Schema): ((value: unknown) => boolean) => {
   // Not strict: a mutant may hold, say, a maxLength without a type.
@@ -99,7 +117,10 @@ describe('the inquiry cases as an oracle for inquiry.created', () => {
       })
       .map(({ label }) => label);
 
-    expect(mutants.length).toBeGreaterThan(70);
+    const counts: Record<string, number> = {};
+    for (const { rule } of mutants) counts[rule] = (counts[rule] ?? 0) + 1;
+    expect(counts).toEqual(expectedCounts);
+    expect(mutants).toHaveLength(77);
     expect(survivors, `no case notices:\n${survivors.join('\n')}`).toEqual([]);
   });
 });

@@ -23,7 +23,8 @@ Send `POST /webhook/inquiry`. The body is the event described by
 
 The digest is the lowercase hex HMAC-SHA256 of `<timestamp>.<raw body>`, keyed with the
 shared secret (`INBOUND_HMAC_SECRET`). It is computed over the bytes as sent, so whitespace
-and key order matter. A body that is not valid UTF-8 is refused. The timestamp must be within
+and key order matter. A body that is not valid UTF-8 is answered with 401, because
+the workflow cannot verify a signature over it. The timestamp must be within
 300 seconds of the server clock, in either direction.
 
 | Status | Body                                            | Meaning                                         |
@@ -39,7 +40,11 @@ values and unknown key names are not repeated back.
 The workflow checks the signature before it parses the body: up to that point it handles only
 the headers and the raw bytes. n8n itself does parse a body sent as `application/json` before
 the workflow starts, and answers 422 with its own message (`Failed to parse request body`) when
-that fails, whatever the signature. Bodies over 1 MiB are refused by n8n too.
+that fails, whatever the signature.
+
+n8n refuses bodies over 1 MiB (`N8N_PAYLOAD_SIZE_MAX` in `compose.yml`), except
+`multipart/form-data`, which it parses under its own, larger limit before the workflow runs. In a
+deployment, a cap for every content type belongs to the reverse proxy.
 
 ## The steps
 
@@ -79,14 +84,16 @@ or a street address typed into the message itself is sent as written.
 
 The answer is treated as untrusted. It is used only when the call returned a success status, the
 response stopped with `end_turn`, and the last text block parses to exactly the three fields,
-with allowed values and a summary that is not blank and at most 10,000 characters long. The
+with allowed values and a summary that is not blank. A text block longer than 10,000 characters
+is not used and gives the `schema` fallback. The
 summary is then redacted (including words of the customer's name) and cut to 240 code points.
 
 Otherwise the workflow uses a fallback:
 
 - `service_type` is the service the customer selected.
 - `urgency` is `routine`.
-- `summary` is the first 140 code points of the redacted message.
+- `summary` is up to 140 code points of the redacted message (a `[redacted]` marker that the
+  cut would split is dropped).
 - `source` is `fallback` (it is `model` otherwise).
 
 The alert then shows `No summary: classification unavailable` and the note
@@ -96,16 +103,19 @@ operations app.
 
 ## Privacy rules
 
-| Destination     | What it receives                                                                                                                                     |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude          | selected service; message with email addresses and phone-like numbers redacted                                                                       |
-| HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                       |
-| HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary and urgency in the description; the contact id; fixed pipeline and stage |
-| Slack           | **masked** name, email and phone; service type, urgency, the model's redacted summary; notes; the event id and the deal link in the buttons          |
-| Operations app  | the whole inquiry in clear (all fields of `data`), the classification, the CRM ids and the id of the original event                                  |
+| Destination     | What it receives                                                                                                                                                           |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude          | selected service; message with email addresses and phone-like numbers redacted                                                                                             |
+| HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                                             |
+| HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage |
+| Slack           | **masked** name, email and phone; service type, urgency, the model's summary (redacted, see below); notes; the event id and the deal link in the buttons                   |
+| Operations app  | the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                          |
 
 When the classification is a fallback, the deal description holds the start of the redacted
 message. Slack does not show it.
+
+A redacted summary is redacted for email addresses, phone-like numbers and the customer's name
+only.
 
 Masking, for the alert and the deal name:
 
@@ -125,9 +135,15 @@ summary:
 - In the two summaries only, words of the customer's name with three or more characters are also
   redacted, as whole words, whatever their case.
 
-Redaction is pattern-based. It can miss unusual formats, such as numbers written in words, and it
-can redact too much, such as a date. It reduces exposure, but does not guarantee that no
-personal data gets through.
+Redaction is pattern-based. It never looks for street addresses, or for the names of people other
+than the customer, in any format. A summary written by the model, or the fallback excerpt, can
+therefore carry something like "14 Elm Street" or "Mr Kowal" to the HubSpot deal description and
+the operations app, and the model's summary can carry it to Slack.
+
+It can also miss the customer's name with different capitalisation or accents in some scripts,
+email addresses written with quotes or spaces, numbers separated by characters other than spaces,
+dots, slashes, brackets and hyphens, and numbers written in words. It can redact too much, such as
+a date. It reduces exposure, but does not guarantee that no personal data gets through.
 
 ## Failure handling
 
@@ -161,8 +177,8 @@ when there are more than 2,000. An error workflow that reports failures will be 
 ## Idempotency
 
 Duplicates are detected with n8n's Remove Duplicates node, on the event id in lower case and
-without a `urn:uuid:` prefix. The node remembers a limited number of ids (its default history
-size).
+without a `urn:uuid:` prefix. The node keeps a bounded history of ids (n8n's default for the
+node).
 
 Known limitations:
 
@@ -170,6 +186,7 @@ Known limitations:
   arrive at the same moment can both be accepted.
 - The id is recorded before the 202. If a later step fails, the sender retrying the same event
   gets `duplicate` and nothing is repaired.
+- An id that has dropped out of the history would be accepted again.
 
 The planned replacement is a unique-key insert in an application table.
 
@@ -189,9 +206,10 @@ The workflow files contain no secrets, only references to these credentials, and
 read environment variables.
 
 Every outbound call of this workflow goes to one host, `egress`, which is the mock server in the
-local and test stacks. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`), and
-`egress` is the only private host that workflows are allowed to call
-(`N8N_SSRF_ALLOWED_HOSTNAMES`).
+local and test stacks. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress`
+(`N8N_SSRF_ALLOWED_HOSTNAMES`) is the only private address that HTTP requests from workflow nodes
+may reach. Other kinds of node, such as a database node, are not covered by this protection. The
+integration test proves it for the HTTP Request node only.
 
 ## Trying it locally
 

@@ -189,7 +189,9 @@ scans the whole history with gitleaks.
 `mocks/` holds a small HTTP server without dependencies. It stands in for the external APIs
 the workflows call. It records every request under `/<service>/...`, and you can
 program its responses through `/__control/...`. By default it answers the calls of the
-inquiry intake with success responses. It is part of the local and test stack only.
+inquiry intake with success responses. It is part of the local and test stacks, and until real
+accounts exist it also stands in for the external services in the
+[deployment](docs/deployment.md#what-is-real-and-what-is-a-mock-in-the-deployment).
 
 ## Security notes
 

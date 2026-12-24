@@ -5,8 +5,8 @@
 The workflow in `workflows/inquiry-intake.json` receives a signed `inquiry.created` event,
 checks it and answers the sender. It then asks Claude to classify the inquiry, writes a
 contact and a deal to HubSpot, posts a Slack alert and forwards an `inquiry.triaged` event to
-the operations app. In the local and test stacks, all of these services are played by the
-mock server.
+the operations app. In the local and test stacks, and in the deployment until real accounts
+exist, all of these services are played by the mock server.
 
 ## Receiving an inquiry
 
@@ -42,9 +42,11 @@ the headers and the raw bytes. n8n itself does parse a body sent as `application
 the workflow starts, and answers 422 with its own message (`Failed to parse request body`) when
 that fails, whatever the signature.
 
-n8n refuses bodies over 1 MiB (`N8N_PAYLOAD_SIZE_MAX` in `compose.yml`), except
-`multipart/form-data`, which it parses under its own, larger limit before the workflow runs. In a
-deployment, a cap for every content type belongs to the reverse proxy.
+n8n refuses bodies over 1 MiB with 413 (`N8N_PAYLOAD_SIZE_MAX` in `compose.yml`), except
+`multipart/form-data`, which it parses under its own limits before the workflow runs. Files in
+such a body are limited to 1 MiB in all (`N8N_FORMDATA_FILE_SIZE_MAX`). n8n has no setting for its
+other fields: up to 20 MiB of them are read before the request is refused. In a deployment, a cap
+for every content type belongs to the reverse proxy, and there is none yet.
 
 ## The steps
 
@@ -216,7 +218,7 @@ The workflow files contain no secrets, only references to these credentials, and
 read environment variables.
 
 Every outbound call of this workflow goes to one host, `egress`, which is the mock server in the
-local and test stacks. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress`
+local and test stacks and, for now, in the deployment. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress`
 (`N8N_SSRF_ALLOWED_HOSTNAMES`) is the only private address that HTTP requests from workflow nodes
 may reach. Other kinds of node, such as a database node, are not covered by this protection. The
 integration test proves it for the HTTP Request node only.

@@ -2,24 +2,29 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { beforeAll, describe, expect, inject, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, inject, it, vi } from 'vitest';
 
 import {
   emptyRunLog,
+  executionCount,
   insertFailure,
   insertIntakeRuns,
   intakeRuns,
+  queryInTimeZone,
   renameTable,
   workflowFailures,
 } from '../helpers/app-db.ts';
 import {
   deleteCredential,
+  ERROR_WORKFLOW_ID,
+  HEALTH_WORKFLOW_ID,
   INTAKE_WORKFLOW_ID,
   latestExecution,
   RUNS_WORKFLOW_ID,
   waitForIdle,
 } from '../helpers/executions.ts';
-import { failureAlerts, postInquiry, resetMock } from '../helpers/intake.ts';
+import { alertsSent, failureAlerts, postInquiry, resetMock } from '../helpers/intake.ts';
+import { getWithBody } from '../helpers/raw-get.ts';
 import { validator } from '../helpers/schema.ts';
 import { runScript, SCRIPT_TIMEOUT_MS, succeeded, WEBHOOK_TIMEOUT_MS } from './env.ts';
 
@@ -37,6 +42,8 @@ interface Answer {
   text: string;
 }
 
+// How long a stored execution, a row or an alert is given to show up where none is expected.
+const SETTLE_MS = 3_000;
 const HUB = 'https://fixwelldemo.com';
 const TRIAGE = 'n8n-ai-inquiry-triage';
 const HUBSPOT = 'hubspot-crm-integration';
@@ -122,8 +129,8 @@ describe('runs sent through the inquiry webhook', () => {
   const INPUT = 'plumbing inquiry from Dana Q. (d***@example.com)';
   let executionId: string;
 
-  async function send(id: string): Promise<void> {
-    const answer = await postInquiry({ ...event, id, data }, { keepId: true });
+  async function send(id: string, fields: Record<string, unknown> = data): Promise<void> {
+    const answer = await postInquiry({ ...event, id, data: fields }, { keepId: true });
     expect(answer.status).toBe(202);
     await waitForIdle(INTAKE_WORKFLOW_ID);
   }
@@ -172,6 +179,8 @@ describe('runs sent through the inquiry webhook', () => {
 
   it.each(SKILLS)('carry no clear value of the events for %s', async (skill) => {
     const { text } = await fromHub(`?skill=${skill}`);
+    // Without the run in the answer there would be nothing to find.
+    if (skill !== ERRORS) expect(text).toContain(INPUT);
 
     const clear = [
       data.name,
@@ -189,6 +198,16 @@ describe('runs sent through the inquiry webhook', () => {
     expect(executionId).toMatch(/^\d+$/);
     for (const { input, output } of await runsOf(skill)) {
       expect(`${input} ${output}`).not.toMatch(new RegExp(`\\b${executionId}\\b`));
+    }
+  });
+
+  it('withhold a domain that is not the one of the demo data', async () => {
+    await send(randomUUID(), { ...data, email: 'dana.quillfeather@example.org' });
+    await resetMock();
+
+    for (const skill of [TRIAGE, HUBSPOT, SLACK]) {
+      const [newest] = await runsOf(skill);
+      expect(newest?.input).toBe('plumbing inquiry from Dana Q. (d***@***)');
     }
   });
 });
@@ -261,6 +280,32 @@ describe('rows put into the tables directly', () => {
 
     expect((await runsOf(TRIAGE)).map(({ at }) => at)).toEqual(['2026-02-28T20:00:00.250Z']);
   });
+
+  // The sessions of n8n are in UTC, where a statement without the conversion would pass the test
+  // above. So the committed statements are also run in a session that is not.
+  it.each(['Read intake runs', 'Read failures'])(
+    'give it in UTC in a session of another zone: %s',
+    async (name) => {
+      await emptyRunLog();
+      const at = '2026-03-01T01:30:00.250+05:30';
+      await insertIntakeRuns({ at });
+      await insertFailure({
+        at,
+        workflow_name: 'Inquiry intake',
+        execution_id: '7',
+        last_node: 'Sign outbound',
+        message: 'no message',
+      });
+      const { nodes } = JSON.parse(
+        readFileSync(new URL('../../workflows/runs.json', import.meta.url), 'utf8'),
+      ) as { nodes: { name: string; parameters: { query?: string } }[] };
+      const query = nodes.find((node) => node.name === name)?.parameters.query ?? '';
+
+      const found = JSON.parse(await queryInTimeZone('Asia/Kolkata', query)) as { at: string }[];
+
+      expect(found.map((row) => row.at)).toEqual(['2026-02-28T20:00:00.250Z']);
+    },
+  );
 });
 
 describe('a bad request', () => {
@@ -357,15 +402,16 @@ describe('another method', () => {
     if (method !== 'HEAD') expect(answer.text).toContain(`not registered for ${method} requests`);
   });
 
-  // n8n fails while it looks up the CORS options of a method without a webhook. No workflow runs.
+  // What n8n answers here is its own affair (an error of its CORS lookup): only that it serves
+  // nothing and gives nothing away.
   it.each(['POST', 'PUT', 'DELETE', 'HEAD'])(
-    'gets an error of n8n itself when it comes with an origin: %s',
+    'is refused with an origin too: %s',
     async (method) => {
       const answer = await request(`?skill=${SLACK}`, { method, headers: { Origin: HUB } });
 
-      expect(answer.status).toBe(500);
+      expect(answer.status).toBeGreaterThanOrEqual(400);
       expect(answer.headers.get('access-control-allow-origin')).toBeNull();
-      expect(answer.text).not.toMatch(/runs|skill|\bat /);
+      expect(answer.text).not.toMatch(/n8n@|node_modules|\/(usr|home|app)\/|fixwell[A-Za-z]+\d/);
     },
   );
 });
@@ -404,6 +450,74 @@ describe('when the database cannot be read', () => {
     },
     SCRIPT_TIMEOUT_MS,
   );
+});
+
+// fetch sends no body with a GET, and anyone else can.
+describe('a GET that carries a body', () => {
+  const DEEP = '['.repeat(10_000) + ']'.repeat(10_000);
+  const MIB_2 = 2 * 1024 * 1024;
+  const targets = [
+    ['/webhook/runs?skill=slack-integration', RUNS_WORKFLOW_ID],
+    ['/webhook/health', HEALTH_WORKFLOW_ID],
+  ] as const;
+
+  beforeAll(resetData);
+  beforeEach(resetMock);
+
+  /** Sends it, and checks that nothing was stored, recorded or announced because of it. */
+  async function sendBody(
+    path: string,
+    workflowId: string,
+    type: string,
+    body: string,
+  ): Promise<{ status: number; text: string; took: number }> {
+    const handlerRuns = await executionCount(ERROR_WORKFLOW_ID);
+    const rows = await workflowFailures();
+    const latest = await latestExecution(workflowId);
+    const started = Date.now();
+
+    const answer = await getWithBody(`${inject('stack').n8nUrl}${path}`, type, body);
+    const took = Date.now() - started;
+
+    await sleep(SETTLE_MS);
+    await waitForIdle(workflowId);
+    expect((await latestExecution(workflowId))?.id).toBe(latest?.id);
+    expect(await executionCount(ERROR_WORKFLOW_ID)).toBe(handlerRuns);
+    expect(await workflowFailures()).toEqual(rows);
+    expect(await alertsSent()).toEqual([]);
+    return { ...answer, took };
+  }
+
+  async function plain(path: string): Promise<string> {
+    return (await fetch(`${inject('stack').n8nUrl}${path}`)).text();
+  }
+
+  it.each(targets)('of deeply nested JSON is answered as usual: %s', async (path, id) => {
+    const usual = await plain(path);
+
+    const answer = await sendBody(path, id, 'application/json', DEEP);
+
+    expect(answer).toMatchObject({ status: 200, text: usual });
+    expect(answer.took).toBeLessThan(5_000);
+  });
+
+  it.each(targets)('of 2 MiB of bytes is answered as usual: %s', async (path, id) => {
+    const usual = await plain(path);
+
+    const answer = await sendBody(path, id, 'application/octet-stream', 'a'.repeat(MIB_2));
+
+    expect(answer).toMatchObject({ status: 200, text: usual });
+  });
+
+  // Over n8n's size limit, which it applies to JSON before any workflow runs.
+  it.each(targets)('of 2 MiB of JSON is refused by n8n itself: %s', async (path, id) => {
+    const body = JSON.stringify({ a: 'x'.repeat(MIB_2) });
+
+    const answer = await sendBody(path, id, 'application/json', body);
+
+    expect(answer.status).toBe(500);
+    expect(answer.text).toContain('There was a problem executing the workflow');
+  });
 });
 
 describe('its own executions', () => {

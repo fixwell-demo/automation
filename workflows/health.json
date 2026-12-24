@@ -26,20 +26,45 @@
         "jsCode": "return [{ json: { status: 'ok', service: 'fixwell-automation' } }];"
       },
       "position": [
-        220,
+        440,
         0
       ],
       "type": "n8n-nodes-base.code",
       "typeVersion": 2
+    },
+    {
+      "id": "d4a7b0c9-8e12-4a35-b6f4-7021c5d9e3ab",
+      "name": "Keep nothing of the request",
+      "notes": "Nothing a caller sends may reach the task runner.",
+      "parameters": {
+        "options": {}
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
     }
   ],
   "connections": {
-    "Webhook": {
+    "Keep nothing of the request": {
       "main": [
         [
           {
             "index": 0,
             "node": "Status",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Keep nothing of the request",
             "type": "main"
           }
         ]

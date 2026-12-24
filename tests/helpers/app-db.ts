@@ -193,6 +193,13 @@ export async function lockTable(table: string, seconds: number): Promise<() => P
   return release;
 }
 
+/** What one statement returns in a session of the application role set to a time zone. */
+export async function queryInTimeZone(zone: string, query: string): Promise<string> {
+  const output = await psql('fixwell_app', `SET TIME ZONE ${literal(zone)}; ${query}`);
+  // psql reports the first statement too.
+  return output.replace(/^SET\n/, '');
+}
+
 /** As the superuser. Used to take a table away from the workflow, and to put it back. */
 export async function renameTable(from: string, to: string): Promise<void> {
   await psql(

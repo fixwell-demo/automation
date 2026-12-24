@@ -14,12 +14,19 @@ import {
 import {
   deleteCredential,
   ERROR_WORKFLOW_ID,
+  failedSince,
   INTAKE_WORKFLOW_ID,
   latestExecution,
   ownerSession,
   waitForIdle,
 } from '../helpers/executions.ts';
-import { failureAlerts, postInquiry, resetMock } from '../helpers/intake.ts';
+import {
+  alertsSent,
+  failureAlerts,
+  forgetFailedIntakes,
+  postInquiry,
+  resetMock,
+} from '../helpers/intake.ts';
 import {
   CLI_TIMEOUT_MS,
   compose,
@@ -187,6 +194,30 @@ describe('a failed execution', () => {
     expect(await executionCount(ERROR_WORKFLOW_ID)).toBe(before.handlerRuns);
     expect(await rowsSince(before)).toEqual([]);
     expect(await failureAlerts()).toEqual([]);
+  });
+
+  // An oversized body fails the webhook trigger itself, before any signature is checked.
+  it('is neither recorded nor announced when a caller made the trigger fail', async () => {
+    const before = await snapshot();
+    const lastIntake = await lastExecutionId(INTAKE_WORKFLOW_ID);
+    try {
+      const response = await fetch(`${inject('stack').n8nUrl}/webhook/inquiry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: 'a'.repeat(2 * 1024 * 1024),
+      });
+      await response.body?.cancel();
+      expect(response.status).toBe(500);
+
+      // The error workflow does run; n8n keeps the failed execution itself.
+      await handled(before, 1);
+      expect(await failedSince(INTAKE_WORKFLOW_ID, lastIntake)).toHaveLength(1);
+      expect(await rowsSince(before)).toEqual([]);
+      expect(await alertsSent()).toEqual([]);
+      await expectNoHandlerFailure(before);
+    } finally {
+      await forgetFailedIntakes();
+    }
   });
 
   it(
@@ -369,6 +400,16 @@ describe('without the task runner', () => {
         // The first Code node runs before any answer of the workflow, so n8n answers itself.
         expect(answer.status).toBe(500);
         expect(answer.json).toEqual({ message: 'Error in workflow' });
+
+        // The run log answers for itself, and its request adds no row and no alert below.
+        const started = Date.now();
+        const runs = await fetch(
+          `${inject('stack').n8nUrl}/webhook/runs?skill=n8n-ai-inquiry-triage`,
+          { signal: AbortSignal.timeout(30_000) },
+        );
+        expect(runs.status).toBe(503);
+        expect(await runs.text()).toBe('{"error":"temporarily_unavailable"}');
+        expect(Date.now() - started).toBeLessThan(25_000);
 
         await handled(before, 1);
       } finally {

@@ -20,9 +20,10 @@ interface Run {
 type Formatted = { available: false } | { available: true; body: { skill: string; runs: Run[] } };
 
 const file = resolve(import.meta.dirname, '../../workflows/runs.json');
-const { nodes } = JSON.parse(readFileSync(file, 'utf8')) as {
+const workflow = JSON.parse(readFileSync(file, 'utf8')) as {
   nodes: { name: string; parameters: { jsCode?: string } }[];
 };
+const { nodes } = workflow;
 
 function codeOf(name: string): (...inputs: unknown[]) => [{ json: unknown }] {
   const code = nodes.find((node) => node.name === name)?.parameters.jsCode;
@@ -181,6 +182,9 @@ describe('a row that does not look masked', () => {
     ['a name with a digit', { masked_name: 'Dana 5' }],
     ['a name with a full-width digit', { masked_name: 'Dana \uff15' }],
     ['an address as the name', { masked_name: 'dana@example.com' }],
+    ['more after the address', { masked_email: 'd***@example.com and dana@example.com 555-0142' }],
+    ['a full name', { masked_name: 'Dana Quillfeather' }],
+    ['two initials', { masked_name: 'Dana Q. R.' }],
   ])('is left out: %s', (_name, change) => {
     for (const skill of INTAKE_SKILLS) {
       const runs = runsOf(skill, [{ ...intakeRow, ...change }, intakeRow]);
@@ -191,8 +195,90 @@ describe('a row that does not look masked', () => {
     }
   });
 
-  it.each(['[hidden]', 'D***', '\u738b***'])('keeps the masked name %s', (masked_name) => {
+  it.each([
+    '[hidden]',
+    'D***',
+    '\u738b***',
+    'Dana',
+    'Dana R.',
+    'Dr. R.',
+    "O'Neil B.",
+    'Anne-Marie D.',
+    'Jose\u0301 A.',
+  ])('keeps the masked name %s', (masked_name) => {
     expect(runsOf('slack-integration', [{ ...intakeRow, masked_name }])).toHaveLength(1);
+  });
+
+  it('keeps every demo row', () => {
+    const path = resolve(import.meta.dirname, '../../db/fixtures/intake_runs.json');
+    const demo = JSON.parse(readFileSync(path, 'utf8')) as object[];
+
+    expect(runsOf('slack-integration', demo)).toHaveLength(demo.length);
+  });
+
+  it('keeps what the intake itself writes', () => {
+    const intake = resolve(import.meta.dirname, '../../workflows/inquiry-intake.json');
+    const mask = (JSON.parse(readFileSync(intake, 'utf8')) as typeof workflow).nodes.find(
+      (node) => node.name === 'Mask',
+    )?.parameters.jsCode;
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned code
+    const run = new Function('$input', mask ?? '') as (input: object) => [{ json: unknown }];
+    const rows = [
+      'Dana Reyes',
+      'Dana',
+      "O'Neil Brook",
+      'Anne-Marie Dubois',
+      'Dr. Reyes',
+      'Dana (work)',
+      'Reyes, Dana',
+      'Dana 2',
+      '\u738b \u5c0f\u660e',
+    ].map((name) => {
+      const event = { data: { name, email: 'dana@example.com', phone: null } };
+      const { masked } = run(item({ event }))[0].json as {
+        masked: { name: string; email: string };
+      };
+      return { ...intakeRow, masked_name: masked.name, masked_email: masked.email };
+    });
+
+    expect(runsOf('slack-integration', rows)).toHaveLength(rows.length);
+  });
+});
+
+describe('the domain of an address', () => {
+  const inputOf = (masked_email: string): string | undefined =>
+    runsOf('slack-integration', [{ ...intakeRow, masked_email }])[0]?.input;
+
+  it.each([
+    'd***@example.org',
+    'd***@dana-quillfeather.example',
+    'd***@sub.example.com',
+    'd***@notexample.com',
+  ])('is withheld: %s', (email) => {
+    expect(inputOf(email)).toBe('plumbing inquiry from Dana R. (d***@***)');
+  });
+
+  it('is shown for the demo data', () => {
+    expect(inputOf('d***@example.com')).toBe('plumbing inquiry from Dana R. (d***@example.com)');
+  });
+});
+
+describe('what reaches the first Code node', () => {
+  const [assignment] = (
+    workflow.nodes.find((node) => node.name === 'Keep the skill parameter')?.parameters as {
+      assignments: { assignments: { value: string }[] };
+    }
+  ).assignments.assignments;
+  const expression = /^=\{\{([\s\S]*)\}\}$/.exec(assignment?.value ?? '')?.[1] ?? '';
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned expression
+  const keep = new Function('$json', `return (${expression})`) as (json: object) => unknown;
+
+  it.each<[object, object]>([
+    [{ skill: 'a', other: 'x' }, { skill: 'a' }],
+    [{ skill: ['a', 'b'] }, { skill: ['a', 'b'] }],
+    [{ other: 'x' }, {}],
+  ])('is the skill parameter of %o alone', (query, kept) => {
+    expect(keep({ query, body: 'x', headers: {} })).toEqual(kept);
   });
 });
 

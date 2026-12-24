@@ -11,6 +11,7 @@ import type {} from '../integration/env.ts';
 export const INTAKE_WORKFLOW_ID = 'fixwellIntake0001';
 export const ERROR_WORKFLOW_ID = 'fixwellErrors0001';
 export const RUNS_WORKFLOW_ID = 'fixwellRuns000001';
+export const HEALTH_WORKFLOW_ID = 'fixwellHealth0001';
 
 const ACTIVE = ['new', 'running', 'waiting'];
 // Longer than a pipeline whose every external call is retried.

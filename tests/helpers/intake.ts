@@ -134,6 +134,17 @@ async function waitForWorkflows(): Promise<void> {
   await waitForIdle(ERROR_WORKFLOW_ID);
 }
 
+/** The alerts that have arrived by now, without waiting for any. */
+export async function alertsSent(): Promise<MockRequest[]> {
+  return (await recorded('slack')).filter(isFailureAlert);
+}
+
+/** For failed intake executions that are not to be announced: no alert is waited for them. */
+export async function forgetFailedIntakes(): Promise<void> {
+  await waitForIdle(INTAKE_WORKFLOW_ID);
+  emptiedAt = Number((await latestExecution(INTAKE_WORKFLOW_ID))?.id ?? 0);
+}
+
 /** What the intake workflow sent: the alerts of the error workflow are left out. */
 export async function mockRequests(service?: string): Promise<MockRequest[]> {
   await waitForWorkflows();

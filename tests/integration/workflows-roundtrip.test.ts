@@ -50,6 +50,7 @@ describe('workflow export and import', () => {
 
       const content = (path?: string): [string, string][] =>
         workflowFiles(path).map(({ fileName, text }) => [fileName, text]);
+      // Listed by name on purpose: a workflow that appears or disappears has to be named here.
       expect(content().map(([fileName]) => fileName)).toEqual([
         'error-handler.json',
         'health.json',

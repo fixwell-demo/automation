@@ -204,3 +204,28 @@ describe('what is recorded and announced', () => {
     }
   });
 });
+
+// The check runs in the main process, before anything that needs the task runner.
+describe('a failure of the webhook trigger', () => {
+  const condition = (
+    parameters('Not a webhook failure?') as unknown as {
+      conditions: { conditions: { leftValue: string; rightValue: string }[] };
+    }
+  ).conditions.conditions[0];
+
+  /** Whether the item goes on to be recorded and announced. */
+  const goesOn = (item: object): boolean =>
+    evaluate(condition?.leftValue ?? '', { $json: item }) !== condition?.rightValue;
+
+  it('goes no further', () => {
+    expect(goesOn({ workflow, execution: { lastNodeExecuted: 'Webhook' } })).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['another node', { workflow, execution: { lastNodeExecuted: 'Read request' } }],
+    ['an unknown node', { workflow, execution: {} }],
+    ['a trigger without an execution', { workflow, trigger: { error: {} } }],
+  ])('is not what %s is', (_name, item) => {
+    expect(goesOn(item)).toBe(true);
+  });
+});

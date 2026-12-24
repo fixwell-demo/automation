@@ -43,7 +43,7 @@
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000002",
       "name": "Read request",
       "parameters": {
-        "jsCode": "const item = $input.first();\nconst headers = item.json.headers ?? {};\n\n// The raw bytes, not the parsed body: the signature covers exactly what was sent.\nconst bytes = item.binary?.data ? await this.helpers.getBinaryDataBuffer(0, 'data') : Buffer.alloc(0);\nconst raw = bytes.toString('utf8');\nconst timestamp = headers['x-fixwell-timestamp'] ?? '';\n\n// Nothing is parsed here: the signature has not been checked yet.\nconst json = {\n  raw,\n  // Invalid UTF-8 is replaced on decoding, so the string would no longer stand for the bytes.\n  raw_is_utf8: Buffer.from(raw, 'utf8').equals(bytes),\n  signed_payload: `${timestamp}.${raw}`,\n  signature_header: headers['x-fixwell-signature'] ?? '',\n  timestamp_header: timestamp,\n};\n\nreturn [{ json }];\n"
+        "jsCode": "// For the duration in the run log.\nconst received_at = Date.now();\nconst item = $input.first();\nconst headers = item.json.headers ?? {};\n\n// The raw bytes, not the parsed body: the signature covers exactly what was sent.\nconst bytes = item.binary?.data ? await this.helpers.getBinaryDataBuffer(0, 'data') : Buffer.alloc(0);\nconst raw = bytes.toString('utf8');\nconst timestamp = headers['x-fixwell-timestamp'] ?? '';\n\n// Nothing is parsed here: the signature has not been checked yet.\nconst json = {\n  raw,\n  // Invalid UTF-8 is replaced on decoding, so the string would no longer stand for the bytes.\n  raw_is_utf8: Buffer.from(raw, 'utf8').equals(bytes),\n  signed_payload: `${timestamp}.${raw}`,\n  signature_header: headers['x-fixwell-signature'] ?? '',\n  timestamp_header: timestamp,\n  received_at,\n};\n\nreturn [{ json }];\n"
       },
       "position": [
         440,
@@ -204,24 +204,31 @@
       "typeVersion": 1.5
     },
     {
-      "alwaysOutputData": true,
-      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000010",
-      "name": "Seen before?",
-      "notes": "Catches sequential duplicates only: concurrent first deliveries of one id can both be accepted. To be replaced by a unique-key insert.",
-      "parameters": {
-        "dedupeValue": "={{ $json.event.id.toLowerCase().replace(/^urn:uuid:/, '') }}",
-        "logic": "removeItemsWithAlreadySeenKeyValues",
-        "operation": "removeItemsSeenInPreviousExecutions",
-        "options": {
-          "scope": "workflow"
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
         }
+      },
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000038",
+      "name": "Record event id",
+      "notes": "The primary key decides: of concurrent deliveries of one id, exactly one inserts.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5,
+          "queryReplacement": "={{ [$json.event.id.toLowerCase().replace(/^urn:uuid:/, '')] }}"
+        },
+        "query": "WITH ins AS (INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted",
+        "resource": "database"
       },
       "position": [
         1760,
         0
       ],
-      "type": "n8n-nodes-base.removeDuplicates",
-      "typeVersion": 2
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
     },
     {
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000011",
@@ -232,7 +239,7 @@
           "conditions": [
             {
               "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000053",
-              "leftValue": "={{ $json.event !== undefined }}",
+              "leftValue": "={{ $json.inserted === true }}",
               "operator": {
                 "operation": "true",
                 "singleValue": true,
@@ -258,6 +265,58 @@
       "typeVersion": 2.2
     },
     {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000039",
+      "name": "Known event?",
+      "notes": "Only an answer from the database says duplicate. A node that fails before its query passes its input on, without \"inserted\".",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000039-c",
+              "leftValue": "={{ $json.inserted === false }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2200,
+        200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000040",
+      "name": "Respond 503",
+      "parameters": {
+        "options": {
+          "responseCode": 503
+        },
+        "respondWith": "json",
+        "responseBody": "{\"error\":\"temporarily_unavailable\"}"
+      },
+      "position": [
+        2420,
+        400
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000012",
       "name": "Respond 200 duplicate",
       "parameters": {
@@ -268,11 +327,40 @@
         "responseBody": "={{ JSON.stringify({ status: 'duplicate', id: $('Validate').first().json.event.id }) }}"
       },
       "position": [
-        2200,
+        2420,
         200
       ],
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5
+    },
+    {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000041",
+      "name": "Accepted event",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000041-a",
+              "name": "event",
+              "type": "object",
+              "value": "={{ $('Validate').first().json.event }}"
+            },
+            {
+              "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000041-b",
+              "name": "started_at",
+              "type": "number",
+              "value": "={{ $('Read request').first().json.received_at }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        2200,
+        -200
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
     },
     {
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000013",
@@ -295,7 +383,7 @@
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000020",
       "name": "Mask",
       "parameters": {
-        "jsCode": "// Masked copies for the alert and the CRM deal name. The full event stays for the CRM and ops-app.\nconst { event } = $input.first().json;\nconst { name, email, phone } = event.data;\n\nconst firstCharacter = (text) => [...text][0];\n\nconst maskEmail = (address) => `${firstCharacter(address)}***${address.slice(address.lastIndexOf('@'))}`;\n\n// Every digit but the last two. Only what a phone number is written with is kept, and a value with\n// too few digits to be one is not shown at all.\nconst maskPhone = (number) => {\n  if (typeof number !== 'string') return null;\n  const written = number.replace(/[^\\p{Nd}+()\\-.\\/ ]/gu, '');\n  if ((written.match(/\\p{Nd}/gu) ?? []).length < 4) return 'given, not shown';\n  let digits = 0;\n  return [...written]\n    .reverse()\n    .map((character) => (/\\p{Nd}/u.test(character) && ++digits > 2 ? '*' : character))\n    .reverse()\n    .join('');\n};\n\n// A \"name\" holding an address or a number is not shown.\nconst maskName = (full) => {\n  const name = full.trim();\n  if (name === '' || /[@\\p{Nd}]/u.test(name)) return '[hidden]';\n  const words = name.split(/\\s+/);\n  if (words.length === 1) return `${firstCharacter(name)}***`;\n  return `${words[0]} ${firstCharacter(words.at(-1))}.`;\n};\n\nconst masked = { name: maskName(name), email: maskEmail(email), phone: maskPhone(phone) };\nreturn [{ json: { event, masked } }];\n"
+        "jsCode": "// Masked copies for the alert and the CRM deal name. The full event stays for the CRM and ops-app.\nconst { event, started_at } = $input.first().json;\nconst { name, email, phone } = event.data;\n\nconst firstCharacter = (text) => [...text][0];\n\nconst maskEmail = (address) => `${firstCharacter(address)}***${address.slice(address.lastIndexOf('@'))}`;\n\n// Every digit but the last two. Only what a phone number is written with is kept, and a value with\n// too few digits to be one is not shown at all.\nconst maskPhone = (number) => {\n  if (typeof number !== 'string') return null;\n  const written = number.replace(/[^\\p{Nd}+()\\-.\\/ ]/gu, '');\n  if ((written.match(/\\p{Nd}/gu) ?? []).length < 4) return 'given, not shown';\n  let digits = 0;\n  return [...written]\n    .reverse()\n    .map((character) => (/\\p{Nd}/u.test(character) && ++digits > 2 ? '*' : character))\n    .reverse()\n    .join('');\n};\n\n// A \"name\" holding an address or a number is not shown.\nconst maskName = (full) => {\n  const name = full.trim();\n  if (name === '' || /[@\\p{Nd}]/u.test(name)) return '[hidden]';\n  const words = name.split(/\\s+/);\n  if (words.length === 1) return `${firstCharacter(name)}***`;\n  return `${words[0]} ${firstCharacter(words.at(-1))}.`;\n};\n\nconst masked = { name: maskName(name), email: maskEmail(email), phone: maskPhone(phone) };\nreturn [{ json: { event, masked, started_at } }];\n"
       },
       "position": [
         2420,
@@ -368,7 +456,7 @@
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000023",
       "name": "Read classification",
       "parameters": {
-        "jsCode": "// Model output is untrusted: it is used only when it has exactly the expected shape.\nconst { event, masked } = $('Mask').first().json;\nconst response = $input.first().json;\n\nconst SERVICES = ['plumbing', 'electrical', 'cleaning', 'appliance-repair', 'other'];\nconst URGENCIES = ['emergency', 'soon', 'routine'];\n\n// redaction: begin (identical in \"Build Claude request\" and \"Read classification\")\n// Addresses, phone-like sequences and, when given, the words of the customer's name.\n// Returns null for a text too long to look at.\nconst MAX_REDACTABLE = 10_000;\nconst HIDDEN_CHARACTERS = /(?![\\t\\n\\r])[\\p{Cc}\\p{Cf}]/gu;\n// Bounded, so that the scan stays linear.\nconst EMAIL_ADDRESS = /[^\\s@<>(),;:\"]{1,64}@[^\\s@<>(),;:\"]{1,255}/gu;\n// Separators: white space, dots, slashes, underscores, any dash, the minus sign and brackets, also\n// full-width ones. None of them is a digit, so the scan stays linear.\nconst PHONE_LIKE = /\\+?\\p{Nd}(?:[\\s().\\/_\\p{Pd}\\u2212\\uff08\\uff09]{0,3}\\p{Nd}){5,}/gu;\n\nconst nameWords = (name) => {\n  const whole = name.split(/\\s+/).map((word) => word.replace(/^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$/gu, ''));\n  const parts = name.split(/[^\\p{L}\\p{M}\\p{N}]+/u);\n  return [...new Set([...whole, ...parts])]\n    .filter((word) => [...word].length >= 3)\n    .sort((a, b) => b.length - a.length);\n};\n\nconst redact = (text, name = '') => {\n  if (text.length > MAX_REDACTABLE) return null;\n  // Invisible characters go first: they would split an address or a number.\n  const found = text\n    .normalize('NFC')\n    .replace(HIDDEN_CHARACTERS, '')\n    .replace(EMAIL_ADDRESS, '[redacted]')\n    .replace(PHONE_LIKE, '[redacted]');\n  const words = nameWords(name.normalize('NFC').replace(HIDDEN_CHARACTERS, ''));\n  if (words.length === 0) return found;\n  const escaped = words.map((word) => word.replace(/[\\\\^$.*+?()[\\]{}|]/g, '\\\\$&')).join('|');\n  const whole = new RegExp('(?<![\\\\p{L}\\\\p{M}\\\\p{N}])(?:' + escaped + ')(?![\\\\p{L}\\\\p{M}\\\\p{N}])', 'giu');\n  return found.replace(whole, '[redacted]');\n};\n// redaction: end\n\n// Code points, as the contract counts them. A marker the cut falls into is dropped.\nconst cut = (text, length) => {\n  const kept = [...text].slice(0, length).join('');\n  const marker = kept.lastIndexOf('[');\n  const split =\n    marker !== -1 && marker + '[redacted]'.length > kept.length && text.startsWith('[redacted]', marker);\n  return split ? kept.slice(0, marker) : kept;\n};\nconst visible = (text) => text.replace(HIDDEN_CHARACTERS, '').trim();\n\nconst isClassification = (value) =>\n  typeof value === 'object' &&\n  value !== null &&\n  !Array.isArray(value) &&\n  Object.keys(value).sort().join() === 'service_type,summary,urgency' &&\n  SERVICES.includes(value.service_type) &&\n  URGENCIES.includes(value.urgency) &&\n  typeof value.summary === 'string' &&\n  value.summary.length <= MAX_REDACTABLE &&\n  visible(value.summary) !== '';\n\nconst read = () => {\n  if (!(response.statusCode >= 200 && response.statusCode < 300)) return { reason: 'http_error' };\n  const { stop_reason, content } = response.body ?? {};\n  if (stop_reason === 'refusal' || stop_reason === 'max_tokens') return { reason: stop_reason };\n  if (stop_reason !== 'end_turn') return { reason: 'stop_reason' };\n  const blocks = Array.isArray(content) ? content : [];\n  const text = blocks.filter((block) => block?.type === 'text').at(-1)?.text;\n  if (typeof text !== 'string') return { reason: 'not_json' };\n  if (text.length > MAX_REDACTABLE) return { reason: 'schema' };\n  let value;\n  try {\n    value = JSON.parse(text);\n  } catch (error) {\n    if (!(error instanceof SyntaxError)) throw error;\n    return { reason: 'not_json' };\n  }\n  return isClassification(value) ? { value } : { reason: 'schema' };\n};\n\nconst { value, reason } = read();\nconst { data } = event;\n\n// A message of invisible characters only leaves nothing, and the contract wants a summary.\nconst excerpt = () => {\n  const start = cut(redact(data.message, data.name) ?? '[redacted]', 140);\n  return start.trim() === '' ? 'No readable description' : start;\n};\nconst classification = value\n  ? {\n      service_type: value.service_type,\n      urgency: value.urgency,\n      summary: cut(redact(visible(value.summary), data.name), 240),\n      source: 'model',\n    }\n  : {\n      service_type: data.service,\n      urgency: 'routine',\n      summary: excerpt(),\n      source: 'fallback',\n    };\n\nconst [firstname, ...rest] = data.name.trim().split(/\\s+/);\nconst contact_request = {\n  inputs: [\n    {\n      idProperty: 'email',\n      id: data.email,\n      properties: {\n        email: data.email,\n        firstname,\n        ...(rest.length > 0 ? { lastname: rest.join(' ') } : {}),\n        ...(data.phone ? { phone: data.phone } : {}),\n        ...(data.postcode ? { zip: data.postcode } : {}),\n      },\n    },\n  ],\n};\n\nreturn [\n  { json: { event, masked, classification, fallback_reason: reason ?? null, contact_request } },\n];\n"
+        "jsCode": "// Model output is untrusted: it is used only when it has exactly the expected shape.\nconst { event, masked, started_at } = $('Mask').first().json;\nconst response = $input.first().json;\n\nconst SERVICES = ['plumbing', 'electrical', 'cleaning', 'appliance-repair', 'other'];\nconst URGENCIES = ['emergency', 'soon', 'routine'];\n\n// redaction: begin (identical in \"Build Claude request\" and \"Read classification\")\n// Addresses, phone-like sequences and, when given, the words of the customer's name.\n// Returns null for a text too long to look at.\nconst MAX_REDACTABLE = 10_000;\nconst HIDDEN_CHARACTERS = /(?![\\t\\n\\r])[\\p{Cc}\\p{Cf}]/gu;\n// Bounded, so that the scan stays linear.\nconst EMAIL_ADDRESS = /[^\\s@<>(),;:\"]{1,64}@[^\\s@<>(),;:\"]{1,255}/gu;\n// Separators: white space, dots, slashes, underscores, any dash, the minus sign and brackets, also\n// full-width ones. None of them is a digit, so the scan stays linear.\nconst PHONE_LIKE = /\\+?\\p{Nd}(?:[\\s().\\/_\\p{Pd}\\u2212\\uff08\\uff09]{0,3}\\p{Nd}){5,}/gu;\n\nconst nameWords = (name) => {\n  const whole = name.split(/\\s+/).map((word) => word.replace(/^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$/gu, ''));\n  const parts = name.split(/[^\\p{L}\\p{M}\\p{N}]+/u);\n  return [...new Set([...whole, ...parts])]\n    .filter((word) => [...word].length >= 3)\n    .sort((a, b) => b.length - a.length);\n};\n\nconst redact = (text, name = '') => {\n  if (text.length > MAX_REDACTABLE) return null;\n  // Invisible characters go first: they would split an address or a number.\n  const found = text\n    .normalize('NFC')\n    .replace(HIDDEN_CHARACTERS, '')\n    .replace(EMAIL_ADDRESS, '[redacted]')\n    .replace(PHONE_LIKE, '[redacted]');\n  const words = nameWords(name.normalize('NFC').replace(HIDDEN_CHARACTERS, ''));\n  if (words.length === 0) return found;\n  const escaped = words.map((word) => word.replace(/[\\\\^$.*+?()[\\]{}|]/g, '\\\\$&')).join('|');\n  const whole = new RegExp('(?<![\\\\p{L}\\\\p{M}\\\\p{N}])(?:' + escaped + ')(?![\\\\p{L}\\\\p{M}\\\\p{N}])', 'giu');\n  return found.replace(whole, '[redacted]');\n};\n// redaction: end\n\n// Code points, as the contract counts them. A marker the cut falls into is dropped.\nconst cut = (text, length) => {\n  const kept = [...text].slice(0, length).join('');\n  const marker = kept.lastIndexOf('[');\n  const split =\n    marker !== -1 && marker + '[redacted]'.length > kept.length && text.startsWith('[redacted]', marker);\n  return split ? kept.slice(0, marker) : kept;\n};\nconst visible = (text) => text.replace(HIDDEN_CHARACTERS, '').trim();\n\nconst isClassification = (value) =>\n  typeof value === 'object' &&\n  value !== null &&\n  !Array.isArray(value) &&\n  Object.keys(value).sort().join() === 'service_type,summary,urgency' &&\n  SERVICES.includes(value.service_type) &&\n  URGENCIES.includes(value.urgency) &&\n  typeof value.summary === 'string' &&\n  value.summary.length <= MAX_REDACTABLE &&\n  visible(value.summary) !== '';\n\nconst read = () => {\n  if (!(response.statusCode >= 200 && response.statusCode < 300)) return { reason: 'http_error' };\n  const { stop_reason, content } = response.body ?? {};\n  if (stop_reason === 'refusal' || stop_reason === 'max_tokens') return { reason: stop_reason };\n  if (stop_reason !== 'end_turn') return { reason: 'stop_reason' };\n  const blocks = Array.isArray(content) ? content : [];\n  const text = blocks.filter((block) => block?.type === 'text').at(-1)?.text;\n  if (typeof text !== 'string') return { reason: 'not_json' };\n  if (text.length > MAX_REDACTABLE) return { reason: 'schema' };\n  let value;\n  try {\n    value = JSON.parse(text);\n  } catch (error) {\n    if (!(error instanceof SyntaxError)) throw error;\n    return { reason: 'not_json' };\n  }\n  return isClassification(value) ? { value } : { reason: 'schema' };\n};\n\nconst { value, reason } = read();\nconst { data } = event;\n\n// A message of invisible characters only leaves nothing, and the contract wants a summary.\nconst excerpt = () => {\n  const start = cut(redact(data.message, data.name) ?? '[redacted]', 140);\n  return start.trim() === '' ? 'No readable description' : start;\n};\nconst classification = value\n  ? {\n      service_type: value.service_type,\n      urgency: value.urgency,\n      summary: cut(redact(visible(value.summary), data.name), 240),\n      source: 'model',\n    }\n  : {\n      service_type: data.service,\n      urgency: 'routine',\n      summary: excerpt(),\n      source: 'fallback',\n    };\n\nconst [firstname, ...rest] = data.name.trim().split(/\\s+/);\nconst contact_request = {\n  inputs: [\n    {\n      idProperty: 'email',\n      id: data.email,\n      properties: {\n        email: data.email,\n        firstname,\n        ...(rest.length > 0 ? { lastname: rest.join(' ') } : {}),\n        ...(data.phone ? { phone: data.phone } : {}),\n        ...(data.postcode ? { zip: data.postcode } : {}),\n      },\n    },\n  ],\n};\n\nreturn [\n  {\n    json: {\n      event,\n      masked,\n      started_at,\n      classification,\n      fallback_reason: reason ?? null,\n      contact_request,\n    },\n  },\n];\n"
       },
       "position": [
         3080,
@@ -669,10 +757,50 @@
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000035",
       "name": "Finish",
       "parameters": {
-        "jsCode": "// Fed by both outputs of \"Forward to ops-app\". Step names only: the list ends up in an error message.\nconst { classification, contact_id, deal_id, slack_ok } = $('Build event').first().json;\n\nconst failures = [];\nif (contact_id === null) failures.push('hubspot_contact');\n// Without a contact no deal is attempted.\nelse if (deal_id === null) failures.push('hubspot_deal');\nif (!slack_ok) failures.push('slack');\n// Any 2xx means accepted, whatever the body says.\nconst { statusCode } = $input.first().json;\nif (!(statusCode >= 200 && statusCode < 300)) failures.push('ops_app');\n\nconst degraded = classification.source === 'fallback' ? ['claude'] : [];\nreturn [{ json: { failures, degraded } }];\n"
+        "jsCode": "// Fed by both outputs of \"Forward to ops-app\". Step names only in the failures: they end up in an\n// error message. The run row holds masked values only.\nconst { event, masked, started_at, classification, contact_id, deal_id, slack_ok } =\n  $('Build event').first().json;\n// Any 2xx means accepted, whatever the body says.\nconst { statusCode } = $input.first().json;\nconst forward_ok = statusCode >= 200 && statusCode < 300;\nconst contact_ok = contact_id !== null;\n// Without a contact no deal is attempted.\nconst deal_ok = contact_ok ? deal_id !== null : null;\n\nconst failures = [];\nif (!contact_ok) failures.push('hubspot_contact');\nelse if (!deal_ok) failures.push('hubspot_deal');\nif (!slack_ok) failures.push('slack');\nif (!forward_ok) failures.push('ops_app');\n\nconst degraded = classification.source === 'fallback' ? ['claude'] : [];\nconst run = {\n  event_ref: event.id.toLowerCase().replace(/^urn:uuid:/, '').slice(0, 8),\n  service_type: classification.service_type,\n  urgency: classification.urgency,\n  classification_source: classification.source,\n  masked_name: masked.name,\n  masked_email: masked.email,\n  contact_ok,\n  deal_ok,\n  slack_ok,\n  forward_ok,\n  failed_steps: failures.join(','),\n  duration_ms: Math.max(0, Date.now() - started_at),\n  result: failures.length === 0 ? 'ok' : 'error',\n};\nreturn [{ json: { failures, degraded, run } }];\n"
       },
       "position": [
         5720,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000042",
+      "name": "Record run",
+      "notes": "Not retried: an insert repeated after a slow answer could record the run twice.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5,
+          "queryReplacement": "={{ [$json.run.event_ref, $json.run.service_type, $json.run.urgency, $json.run.classification_source, $json.run.masked_name, $json.run.masked_email, $json.run.contact_ok, $json.run.deal_ok, $json.run.slack_ok, $json.run.forward_ok, $json.run.failed_steps, $json.run.duration_ms, $json.run.result] }}"
+        },
+        "query": "INSERT INTO intake_runs (event_ref, service_type, urgency, classification_source, masked_name, masked_email, contact_ok, deal_ok, slack_ok, forward_ok, failed_steps, duration_ms, result) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        "resource": "database"
+      },
+      "position": [
+        5940,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000043",
+      "name": "Check run record",
+      "parameters": {
+        "jsCode": "// Fed by both outputs of \"Record run\". Only its success report counts: a node that fails before its\n// query passes its input on.\nconst { failures } = $('Finish').first().json;\nconst recorded = $input.first().json.success === true;\nreturn [{ json: { failures: recorded ? failures : [...failures, 'run_log'] } }];"
+      },
+      "position": [
+        6160,
         0
       ],
       "type": "n8n-nodes-base.code",
@@ -706,7 +834,7 @@
         "options": {}
       },
       "position": [
-        5940,
+        6380,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -719,7 +847,7 @@
         "errorMessage": "={{ 'intake completed with failures: ' + $json.failures.join(', ') }}"
       },
       "position": [
-        6160,
+        6600,
         0
       ],
       "type": "n8n-nodes-base.stopAndError",
@@ -727,6 +855,17 @@
     }
   ],
   "connections": {
+    "Accepted event": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond 202",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Alert Slack": {
       "main": [
         [
@@ -796,6 +935,17 @@
           {
             "index": 0,
             "node": "Build event",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Check run record": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Any failure?",
             "type": "main"
           }
         ]
@@ -871,7 +1021,7 @@
         [
           {
             "index": 0,
-            "node": "Any failure?",
+            "node": "Record run",
             "type": "main"
           }
         ]
@@ -906,6 +1056,24 @@
         ]
       ]
     },
+    "Known event?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond 200 duplicate",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 503",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Mask": {
       "main": [
         [
@@ -922,14 +1090,14 @@
         [
           {
             "index": 0,
-            "node": "Respond 202",
+            "node": "Accepted event",
             "type": "main"
           }
         ],
         [
           {
             "index": 0,
-            "node": "Respond 200 duplicate",
+            "node": "Known event?",
             "type": "main"
           }
         ]
@@ -940,7 +1108,7 @@
         [
           {
             "index": 0,
-            "node": "Seen before?",
+            "node": "Record event id",
             "type": "main"
           }
         ],
@@ -997,23 +1165,48 @@
         ]
       ]
     },
+    "Record event id": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "New event?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 503",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Record run": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Check run record",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Check run record",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Respond 202": {
       "main": [
         [
           {
             "index": 0,
             "node": "Mask",
-            "type": "main"
-          }
-        ]
-      ]
-    },
-    "Seen before?": {
-      "main": [
-        [
-          {
-            "index": 0,
-            "node": "New event?",
             "type": "main"
           }
         ]
@@ -1101,6 +1294,7 @@
     }
   },
   "settings": {
+    "errorWorkflow": "fixwellErrors0001",
     "executionOrder": "v1",
     "executionTimeout": 180,
     "saveDataErrorExecution": "all",

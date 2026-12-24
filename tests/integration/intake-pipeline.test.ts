@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
+import { intakeRuns, renameTable, type IntakeRun } from '../helpers/app-db.ts';
 import {
   activeExecutions,
   executionError,
@@ -796,5 +797,146 @@ describe('a step that fails', () => {
     const run = await triage();
 
     expect(run.failure).toBe(failureOf('hubspot_contact, slack, ops_app'));
+  });
+});
+
+/** The first 8 hex characters of the normalised id. */
+const refOf = (id: string): string =>
+  id
+    .toLowerCase()
+    .replace(/^urn:uuid:/, '')
+    .slice(0, 8);
+
+async function onlyRun(event: Event): Promise<IntakeRun> {
+  const found = await intakeRuns(refOf(event.id));
+  expect(found).toHaveLength(1);
+  return found[0] as IntakeRun;
+}
+
+describe('the run log', () => {
+  const allOk = { contact_ok: true, deal_ok: true, slack_ok: true, forward_ok: true };
+
+  it('has one row for a run, with masked values only', async () => {
+    const started = Date.now();
+    const run = await triage();
+    const elapsed = Date.now() - started;
+
+    expect(run.failure).toBeUndefined();
+    const row = await onlyRun(run.event);
+    expect(row).toMatchObject({
+      ...allOk,
+      event_ref: refOf(run.event.id),
+      service_type: 'plumbing',
+      urgency: 'soon',
+      classification_source: 'model',
+      masked_name: 'Dana R.',
+      masked_email: 'd***@example.com',
+      failed_steps: '',
+      result: 'ok',
+    });
+    expect(row.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(row.duration_ms).toBeLessThan(elapsed);
+
+    const { data } = run.event;
+    const words = data.message.match(/\p{L}{4,}/gu) ?? [];
+    expect(words.length).toBeGreaterThan(5);
+    const clear = [data.name, data.email, String(data.phone), '555 0142', 'Reyes', 'NB1'];
+    const serialised = JSON.stringify(row).toLowerCase();
+    for (const value of [...clear, ...words, run.event.id]) {
+      expect(serialised).not.toContain(value.toLowerCase());
+    }
+  });
+
+  it('refers to an event by its normalised id', async () => {
+    const event = inquiry('valid-plumbing');
+    const spelled = { ...event, id: `URN:UUID:${event.id.toUpperCase()}` };
+
+    await triage(spelled);
+
+    expect((await onlyRun(event)).event_ref).toBe(event.id.slice(0, 8));
+  });
+
+  it('says that the classification was a fallback, which is not a failure', async () => {
+    await failing('anthropic', CLAUDE);
+
+    const run = await triage();
+
+    expect(await onlyRun(run.event)).toMatchObject({
+      ...allOk,
+      urgency: 'routine',
+      classification_source: 'fallback',
+      failed_steps: '',
+      result: 'ok',
+    });
+  });
+
+  it.each<[string, string, string, Partial<IntakeRun>]>([
+    ['the operations app', 'ops-app', OPS_APP, { ...allOk, forward_ok: false }],
+    ['the contact', 'hubspot', CONTACTS, { ...allOk, contact_ok: false, deal_ok: null }],
+    ['the deal', 'hubspot', DEALS, { ...allOk, deal_ok: false }],
+    ['the alert', 'slack', SLACK, { ...allOk, slack_ok: false }],
+  ])('has one row naming the failed step for %s', async (_name, service, path, flags) => {
+    await failing(service, path);
+    const step = {
+      [OPS_APP]: 'ops_app',
+      [CONTACTS]: 'hubspot_contact',
+      [DEALS]: 'hubspot_deal',
+      [SLACK]: 'slack',
+    }[path];
+
+    const run = await triage();
+
+    expect(run.failure).toBe(failureOf(step ?? ''));
+    expect(await onlyRun(run.event)).toMatchObject({
+      ...flags,
+      failed_steps: step,
+      result: 'error',
+    });
+  });
+
+  it('lists several failed steps in one row', async () => {
+    await failing('slack', SLACK);
+    await failing('ops-app', OPS_APP);
+
+    const run = await triage();
+
+    expect(await onlyRun(run.event)).toMatchObject({
+      failed_steps: 'slack,ops_app',
+      result: 'error',
+    });
+  });
+
+  describe('when it cannot be written', () => {
+    const withoutTheTable = async (test: () => Promise<void>): Promise<void> => {
+      await renameTable('intake_runs', 'intake_runs_away');
+      try {
+        await test();
+      } finally {
+        await renameTable('intake_runs_away', 'intake_runs');
+      }
+    };
+
+    it('does not stop the calls, and fails the execution', async () => {
+      await withoutTheTable(async () => {
+        const run = await triage();
+
+        expect(run.requests.map((request) => request.path)).toEqual([
+          CLAUDE,
+          CONTACTS,
+          DEALS,
+          SLACK,
+          OPS_APP,
+        ]);
+        expect(run.failure).toBe(failureOf('run_log'));
+      });
+    });
+
+    it('is named after the other failed steps', async () => {
+      await failing('slack', SLACK);
+
+      await withoutTheTable(async () => {
+        expect((await triage()).failure).toBe(failureOf('slack, run_log'));
+      });
+    });
   });
 });

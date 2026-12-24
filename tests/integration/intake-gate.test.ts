@@ -3,7 +3,13 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
-import { INTAKE_WORKFLOW_ID, latestExecution, waitForIdle } from '../helpers/executions.ts';
+import { processedCount, processedEvent, renameTable } from '../helpers/app-db.ts';
+import {
+  INTAKE_WORKFLOW_ID,
+  latestExecution,
+  ownerSession,
+  waitForIdle,
+} from '../helpers/executions.ts';
 import {
   inboundSecret,
   mockRequests,
@@ -13,6 +19,7 @@ import {
 } from '../helpers/intake.ts';
 import { invalidCases, validCases, type InvalidCase } from '../helpers/inquiry-cases.ts';
 import { sign } from '../helpers/signing.ts';
+import { runScript, SCRIPT_TIMEOUT_MS, succeeded } from './env.ts';
 
 interface Event {
   id: string;
@@ -27,6 +34,7 @@ const plumbing = (): Event => ({
 });
 
 const UNAUTHORIZED = '{"error":"invalid_signature"}';
+const UNAVAILABLE = '{"error":"temporarily_unavailable"}';
 
 const accepted = (id: string): object => ({ status: 'accepted', id });
 const duplicate = (id: string): object => ({ status: 'duplicate', id });
@@ -279,6 +287,99 @@ describe('a repeated delivery', () => {
 
     const id = randomUUID();
     expectAccepted(await send({ ...event, id }), id);
+  });
+});
+
+describe('simultaneous deliveries', () => {
+  const AT_ONCE = 10;
+
+  const statuses = (answers: Answer[]): number[] => answers.map((answer) => answer.status).sort();
+
+  it('of one event are accepted exactly once', async () => {
+    // Repeated, to give a race more than one chance to show.
+    for (let round = 0; round < 3; round += 1) {
+      await resetMock();
+      const event = plumbing();
+
+      const answers = await Promise.all(
+        Array.from({ length: AT_ONCE }, () => postInquiry(event, { keepId: true })),
+      );
+
+      expect(statuses(answers)).toEqual([...Array<number>(AT_ONCE - 1).fill(200), 202]);
+      for (const answer of answers) {
+        expect(answer.json).toEqual(
+          answer.status === 202 ? accepted(event.id) : duplicate(event.id),
+        );
+      }
+      // Waits until every execution has ended.
+      expect(await mockRequests('anthropic')).toHaveLength(1);
+      expect(await processedEvent(event.id)).toMatchObject({ event_id: event.id });
+    }
+  });
+
+  it('of different events are all accepted', async () => {
+    const events = Array.from({ length: AT_ONCE }, plumbing);
+
+    const answers = await Promise.all(events.map((event) => postInquiry(event, { keepId: true })));
+
+    expect(statuses(answers)).toEqual(Array<number>(AT_ONCE).fill(202));
+    expect(await mockRequests('anthropic')).toHaveLength(AT_ONCE);
+  });
+});
+
+describe('the duplicate check', () => {
+  async function expectUnavailable(event: Event): Promise<void> {
+    const answer = await postInquiry(event, { keepId: true });
+
+    expect(answer.text).toBe(UNAVAILABLE);
+    expect(answer.status).toBe(503);
+    expect(await mockRequests()).toEqual([]);
+  }
+
+  it('answers 503 while its table cannot be used, and accepts the retry', async () => {
+    const event = plumbing();
+    await renameTable('processed_events', 'processed_events_away');
+    try {
+      await expectUnavailable(event);
+    } finally {
+      await renameTable('processed_events_away', 'processed_events');
+    }
+
+    expectAccepted(await postInquiry(event, { keepId: true }), event.id);
+  });
+
+  // The node fails before its query and then passes its input on: that must not read as
+  // "seen before", or the sender would not try again.
+  it(
+    'answers 503 without its credential, and accepts the retry',
+    { timeout: SCRIPT_TIMEOUT_MS + 60_000 },
+    async () => {
+      const event = plumbing();
+      const response = await fetch(
+        `${inject('stack').n8nUrl}/rest/credentials/fixwellCredAppDb01`,
+        { method: 'DELETE', headers: { cookie: await ownerSession() } },
+      );
+      await response.body?.cancel();
+      expect(response.status).toBe(200);
+      try {
+        await expectUnavailable(event);
+      } finally {
+        succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));
+      }
+
+      expectAccepted(await postInquiry(event, { keepId: true }), event.id);
+    },
+  );
+
+  it('is not reached by a refused request', async () => {
+    const before = await processedCount();
+    const event = plumbing();
+
+    await expectUnauthorized(await postInquiry(event, { keepId: true, secret: 'not-the-secret' }));
+    details(await postInquiry({ ...event, type: 'something.else' }, { keepId: true }));
+
+    expect(await processedCount()).toBe(before);
+    expect(await processedEvent(event.id)).toBeUndefined();
   });
 });
 

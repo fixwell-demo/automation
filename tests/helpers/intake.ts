@@ -40,7 +40,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 export const inboundSecret = (): string => inject('stack').env['INBOUND_HMAC_SECRET'] ?? '';
 
 /**
- * n8n remembers every accepted id for the life of the stack, so a fixed id from the case table
+ * The stack remembers every accepted id for as long as it runs, so a fixed id from the case table
  * would be answered as a duplicate by the second test that sends it.
  */
 export function withFreshId(event: unknown): unknown {

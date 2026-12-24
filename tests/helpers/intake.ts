@@ -126,10 +126,19 @@ async function waitForAlerts(executionIds: string[]): Promise<void> {
   }
 }
 
+const newestIntake = async (): Promise<number> =>
+  Number((await latestExecution(INTAKE_WORKFLOW_ID))?.id ?? 0);
+
 async function waitForWorkflows(): Promise<void> {
   await waitForIdle(INTAKE_WORKFLOW_ID);
   if (emptiedAt !== undefined) {
-    await waitForAlerts(await failedSince(INTAKE_WORKFLOW_ID, emptiedAt));
+    try {
+      await waitForAlerts(await failedSince(INTAKE_WORKFLOW_ID, emptiedAt));
+    } catch (error) {
+      // Reported once: every later wait would otherwise be for the same missing alert.
+      emptiedAt = await newestIntake();
+      throw error;
+    }
   }
   await waitForIdle(ERROR_WORKFLOW_ID);
 }
@@ -142,7 +151,7 @@ export async function alertsSent(): Promise<MockRequest[]> {
 /** For failed intake executions that are not to be announced: no alert is waited for them. */
 export async function forgetFailedIntakes(): Promise<void> {
   await waitForIdle(INTAKE_WORKFLOW_ID);
-  emptiedAt = Number((await latestExecution(INTAKE_WORKFLOW_ID))?.id ?? 0);
+  emptiedAt = await newestIntake();
 }
 
 /** What the intake workflow sent: the alerts of the error workflow are left out. */
@@ -185,5 +194,5 @@ export async function resetMock(): Promise<void> {
     method: 'DELETE',
   });
   if (response.status !== 204) throw new Error(`mock reset: status ${String(response.status)}`);
-  emptiedAt = Number((await latestExecution(INTAKE_WORKFLOW_ID))?.id ?? 0);
+  emptiedAt = await newestIntake();
 }

@@ -90,4 +90,11 @@ describe('the check of the run log after a deploy', () => {
     expect(step).toContain('--max-time 10');
     expect(step).toContain('SECONDS + 180');
   });
+
+  // Each of the three has to hold, and running out of time has to fail the job.
+  it('waits for a 200 and all of it, and fails otherwise', () => {
+    expect(step).toMatch(/until \[ "\$\(curl [\s\S]*?-w '%\{http_code\}' "\$url"\)" = 200 \] &&\n/);
+    expect(step).toMatch(/jq -e [^\n]* >\/dev\/null &&\n\s+grep -qi /);
+    expect(step).toMatch(/if \[ "\$SECONDS" -ge "\$deadline" \]; then\n[^\n]*\n\s+exit 1\n\s+fi\n/);
+  });
 });

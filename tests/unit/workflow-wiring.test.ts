@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 interface Node {
   name: string;
   type: string;
+  onError?: string;
   parameters: { conditions?: { combinator: string; conditions: Condition[] } };
 }
 
@@ -17,6 +18,7 @@ interface Condition {
 interface Workflow {
   nodes: Node[];
   connections: Record<string, { main: { node: string }[][] } | undefined>;
+  settings: { errorWorkflow?: string };
 }
 
 const workflow = (file: string): Workflow =>
@@ -96,5 +98,41 @@ describe('the front of the inquiry intake', () => {
     ['only another binary property', 'application/json', { other: {} }],
   ])('refuses %s', (_name, contentType, binary) => {
     expect(continues({ 'content-type': contentType }, binary)).toBe(false);
+  });
+});
+
+describe('what the error workflow depends on', () => {
+  it.each(['inquiry-intake', 'runs'])('is named as the error workflow of %s', (file) => {
+    expect(workflow(file).settings.errorWorkflow).toBe('fixwellErrors0001');
+  });
+
+  // Its own failures, and those of a request anybody can repeat, must not start it.
+  it.each(['error-handler', 'health'])('is not named by %s', (file) => {
+    expect(workflow(file).settings.errorWorkflow).toBeUndefined();
+  });
+
+  // It keeps quiet about a failure of the node called "Webhook", which a caller can provoke.
+  it.each(['inquiry-intake', 'runs'])('finds the trigger of %s under its name', (file) => {
+    const triggers = workflow(file).nodes.filter((node) => node.type === 'n8n-nodes-base.webhook');
+
+    expect(triggers.map((node) => node.name)).toEqual(['Webhook']);
+  });
+});
+
+describe('the run log when a Code node fails', () => {
+  const runs = workflow('runs');
+
+  it.each(['Check skill', 'Format'])('answers 503 from "%s"', (name) => {
+    expect(nodeNamed(runs, name)?.onError).toBe('continueErrorOutput');
+    expect(outputs(runs, name)[1]).toEqual(['Respond 503']);
+  });
+});
+
+describe('the health workflow', () => {
+  it('drops the request before its Code node', () => {
+    const health = workflow('health');
+
+    expect(outputs(health, 'Webhook')).toEqual([['Keep nothing of the request']]);
+    expect(outputs(health, 'Keep nothing of the request')).toEqual([['Status']]);
   });
 });

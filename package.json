@@ -18,7 +18,8 @@
     "workflows:export": "node scripts/export-workflows.ts",
     "owner:hash": "node scripts/hash-owner-password.ts",
     "up": "docker compose up -d --build --wait && sh scripts/import-workflows.sh",
-    "down": "docker compose down"
+    "down": "docker compose down",
+    "deploy:smoke": "sh scripts/deploy-smoke.sh"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

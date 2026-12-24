@@ -1,0 +1,174 @@
+# Production, as project `automation` on the Fixwell server. The rules it has to follow and how
+# it is installed: docs/deployment.md. n8n is configured as in ../compose.yml.
+
+x-service: &service
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+
+services:
+  automation:
+    <<: *service
+    image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    networks: [edge, internal]
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${DB_POSTGRESDB_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+
+      N8N_INSTANCE_OWNER_MANAGED_BY_ENV: 'true'
+      N8N_INSTANCE_OWNER_EMAIL: ${N8N_INSTANCE_OWNER_EMAIL}
+      N8N_INSTANCE_OWNER_FIRST_NAME: Demo
+      N8N_INSTANCE_OWNER_LAST_NAME: Owner
+      N8N_INSTANCE_OWNER_PASSWORD_HASH: ${N8N_INSTANCE_OWNER_PASSWORD_HASH}
+
+      N8N_RUNNERS_MODE: external
+      N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+
+      # Turns off API keys and the documentation page. The /api/v1 routes stay registered,
+      # which is why only /webhook/ is routed below.
+      N8N_PUBLIC_API_DISABLED: 'true'
+      N8N_PUBLIC_API_SWAGGERUI_DISABLED: 'true'
+      N8N_DIAGNOSTICS_ENABLED: 'false'
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
+      N8N_TEMPLATES_ENABLED: 'false'
+      N8N_PERSONALIZATION_ENABLED: 'false'
+      N8N_HIRING_BANNER_ENABLED: 'false'
+      N8N_COMMUNITY_PACKAGES_ENABLED: 'false'
+      # Cloudflare, then Traefik.
+      N8N_PROXY_HOPS: '2'
+      N8N_WEBHOOK_URL: https://flows.fixwelldemo.com/
+      N8N_EDITOR_BASE_URL: https://flows.fixwelldemo.com/
+      GENERIC_TIMEZONE: Europe/Bucharest
+
+      EXECUTIONS_TIMEOUT: '120'
+      # Caps what a workflow's own settings can raise the timeout to.
+      EXECUTIONS_TIMEOUT_MAX: '300'
+      EXECUTIONS_DATA_MAX_AGE: '168'
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: '2000'
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: '5'
+    read_only: true
+    tmpfs:
+      - /tmp
+      # n8n writes the editor's static files here at every start.
+      - /home/node/.cache:uid=1000,gid=1000
+    volumes:
+      - n8n-data:/home/node/.n8n
+    mem_limit: 768m
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:5678/healthz/readiness || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      # The workflows are imported and published before the server starts listening.
+      start_period: 120s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=edge
+      # Production webhooks only: the editor, /rest, /api, /webhook-test and /form are not routed.
+      - traefik.http.routers.automation.rule=Host(`flows.fixwelldemo.com`) && PathPrefix(`/webhook/`)
+      - traefik.http.routers.automation.entrypoints=websecure
+      - traefik.http.routers.automation.tls=true
+      - traefik.http.routers.automation.middlewares=automation-webhooks
+      - traefik.http.services.automation.loadbalancer.server.port=5678
+      - traefik.http.middlewares.automation-webhooks.ratelimit.average=5
+      - traefik.http.middlewares.automation-webhooks.ratelimit.burst=20
+      # Per visitor: the last X-Forwarded-For entry, not the address of the Cloudflare edge.
+      - traefik.http.middlewares.automation-webhooks.ratelimit.sourcecriterion.ipstrategy.depth=1
+
+  postgres:
+    <<: *service
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: postgres
+    networks: [internal]
+    environment:
+      # Applied when the volume is first created.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    mem_limit: 256m
+    healthcheck:
+      # A real query as n8n, so healthy also means that db-init has done its work.
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -h 127.0.0.1 -U n8n -d n8n &&
+          psql -h 127.0.0.1 -U n8n -d n8n -Atc 'select 1'
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 60s
+
+  # Runs at every `up` and exits. The server allows no bind mounts, so the script is inline.
+  # It does not wait for a healthy postgres, which needs the role this creates.
+  db-init:
+    <<: *service
+    restart: 'no'
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: postgres
+    networks: [internal]
+    depends_on:
+      postgres:
+        condition: service_started
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      N8N_DB_PASSWORD: ${DB_POSTGRESDB_PASSWORD}
+    mem_limit: 128m
+    entrypoint: ['sh', '-euc']
+    command:
+      - |
+        if [ -z "$${N8N_DB_PASSWORD:-}" ]; then
+          echo 'DB_POSTGRESDB_PASSWORD is empty' >&2
+          exit 78
+        fi
+        # Over TCP: the temporary server of a first start listens on the socket only.
+        attempts=0
+        until pg_isready -q -h postgres -U postgres; do
+          attempts=$$((attempts + 1))
+          if [ "$$attempts" -ge 90 ]; then
+            echo 'postgres did not accept connections' >&2
+            exit 1
+          fi
+          sleep 1
+        done
+        # psql reads the password from the environment, which keeps it off the command line.
+        # The first SET keeps a failing statement, password included, out of the server log.
+        psql -q -v ON_ERROR_STOP=1 -h postgres -U postgres -d postgres <<'SQL'
+        SET log_min_error_statement = panic;
+        \getenv n8n_password N8N_DB_PASSWORD
+        SELECT 'CREATE ROLE n8n' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'n8n') \gexec
+        ALTER ROLE n8n LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'n8n_password';
+        SELECT 'CREATE DATABASE n8n OWNER n8n'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'n8n') \gexec
+        SQL
+
+  runners:
+    <<: *service
+    # The version must equal the n8n one.
+    image: n8nio/runners:3.7.6@sha256:1f05131bfb134baeb44e393528e178e5d3e85457fa1b47312c089198035f0c44
+    networks: [internal]
+    depends_on:
+      automation:
+        condition: service_healthy
+    environment:
+      N8N_RUNNERS_TASK_BROKER_URI: http://automation:5679
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+    mem_limit: 384m
+
+networks:
+  edge:
+    external: true
+  internal:
+
+volumes:
+  postgres-data:
+  n8n-data:

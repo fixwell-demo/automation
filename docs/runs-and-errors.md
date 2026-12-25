@@ -213,6 +213,9 @@ With the demo data, one entry of `n8n-ai-inquiry-triage` looks like this:
 | a slug that is not served                                                  | 404    | `{"error":"unknown_skill"}`           |
 | the application database cannot be read, or the task runner is unavailable | 503    | `{"error":"temporarily_unavailable"}` |
 
+The 503 needs n8n's own database: both databases are on one Postgres server, and when that server
+is down n8n 3.7.6 runs no workflow, so the answer is then an error of n8n's own (not tried).
+
 The CORS preflight (`OPTIONS`) for a `GET` is answered with 204 and the CORS headers. No other
 method is served. Without an `Origin` header n8n answers 404; with one it answers with an error of
 its own. No workflow runs either way.

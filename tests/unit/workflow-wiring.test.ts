@@ -236,6 +236,7 @@ describe('the health workflow', () => {
 describe('the mailbox intake', () => {
   const mailbox = (): Workflow => workflow('mailbox-intake');
   const STOP = 'Stop: mail not processed';
+  const KNOWN = 'Known or over the cap?';
   const CHAIN = ['Mail', 'Small enough?', 'Keep what the parser needs', 'Parse'];
 
   const parametersOf = (name: string): Record<string, unknown> =>
@@ -275,6 +276,7 @@ describe('the mailbox intake', () => {
         'Inquiry?',
         'Record event id',
         'Accepted?',
+        KNOWN,
         'Hand over',
         'Run the pipeline',
       ].sort(),
@@ -284,7 +286,8 @@ describe('the mailbox intake', () => {
     expect(outputs(mailbox(), 'Parse')).toEqual([['Inquiry?']]);
     expect(outputs(mailbox(), 'Inquiry?')).toEqual([['Record event id']]);
     expect(outputs(mailbox(), 'Record event id')).toEqual([['Accepted?'], [STOP]]);
-    expect(outputs(mailbox(), 'Accepted?')).toEqual([['Hand over']]);
+    expect(outputs(mailbox(), 'Accepted?')).toEqual([['Hand over'], [KNOWN]]);
+    expect(outputs(mailbox(), KNOWN)).toEqual([[], [STOP]]);
     expect(outputs(mailbox(), 'Hand over')).toEqual([['Run the pipeline']]);
     expect(outputs(mailbox(), 'Run the pipeline')).toEqual([[], [STOP]]);
     expect(outputs(mailbox(), STOP)).toEqual([]);
@@ -321,6 +324,32 @@ describe('the mailbox intake', () => {
       saveDataErrorExecution: 'all',
       saveDataSuccessExecution: 'none',
     });
+  });
+
+  // A Postgres node that fails as a whole hands its input on as if it had succeeded.
+  it('ends quietly only on a plain "not inserted", and fails without a true or false', () => {
+    expect(nodeNamed(mailbox(), KNOWN)?.type).toBe('n8n-nodes-base.if');
+    for (const name of ['Accepted?', KNOWN]) {
+      expect(nodeNamed(mailbox(), name)?.parameters.conditions).toMatchObject({
+        options: { typeValidation: 'strict' },
+      });
+    }
+    expect(condition(KNOWN, { inserted: false })).toBe(true);
+    for (const item of [
+      { inserted: true },
+      { inserted: 'false' },
+      { skip: false, event: {} },
+      {},
+    ]) {
+      expect(condition(KNOWN, item)).toBe(false);
+    }
+
+    const sources = Object.keys(mailbox().connections).flatMap((name) =>
+      outputs(mailbox(), name).flatMap((targets, output) =>
+        targets.includes(STOP) ? [`${name} ${String(output)}`] : [],
+      ),
+    );
+    expect(sources.sort()).toEqual([`${KNOWN} 1`, 'Record event id 1', 'Run the pipeline 1']);
   });
 
   it('reads every unread mail of the inbox and marks it read', () => {

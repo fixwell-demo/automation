@@ -132,6 +132,22 @@ describe('the sender', () => {
     ['Dana <3 <dana@example.com>', 'Dana', 'dana@example.com'],
     ['5" pipe <dana@example.com>', 'pipe', 'dana@example.com'],
     ["dana.o'brien@example.com", "dana.o'brien", "dana.o'brien@example.com"],
+    // Comments may follow the address.
+    ['Dana Reyes <dana@example.com> (sent from phone)', 'Dana Reyes', 'dana@example.com'],
+    ['<dana@example.com> (Dana Reyes)', 'Dana Reyes', 'dana@example.com'],
+    ['dana@example.com (Dana Reyes)', 'Dana Reyes', 'dana@example.com'],
+    ['dana@example.com (Reyes, Dana (Home))', 'Dana Reyes', 'dana@example.com'],
+    ['Dana Reyes <dana@example.com> (a) (b)', 'Dana Reyes', 'dana@example.com'],
+    ['dana@example.com (Dana) (Reyes)', 'Dana Reyes', 'dana@example.com'],
+    ['Dana <dana@example.com> (was <quill@example.com>)', 'Dana', 'dana@example.com'],
+    ['<dana@example.com> (quill@example.com)', 'dana', 'dana@example.com'],
+    ['dana@example.com (Reyes, quill@example.com <quill@example.com>)', 'dana', 'dana@example.com'],
+    ['Dana <dana@example.com> (x), Quill <quill@example.com>', 'Dana', 'dana@example.com'],
+    ['dana@example.com (Dana Reyes), quill@example.com', 'Dana Reyes', 'dana@example.com'],
+    // Words without a letter are no part of a name.
+    ['Dana Reyes 555-0142 <dana@example.com>', 'Dana Reyes', 'dana@example.com'],
+    ['Dana - Reyes <dana@example.com>', 'Dana Reyes', 'dana@example.com'],
+    ["- . ' 555-0142 <dana@example.com>", 'dana', 'dana@example.com'],
   ])('%s is %s at %s', (from, name, email) => {
     expect(event({ from }).data).toMatchObject({ name, email });
   });

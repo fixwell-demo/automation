@@ -146,7 +146,11 @@ at the next deploy.
   `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_KEY_B64` and `GOOGLE_SHEET_ID`.
 - `ops-app` stays on the mock until the operations app has the receiving endpoint.
 
-This has not yet been tried against the real services.
+On 2026-12-25 the deployment had every service but `ops-app` live, and one signed inquiry with
+fictional data was accepted: the Claude call, the HubSpot contact upsert and deal creation and the
+Slack message succeeded, and the mock answered for the operations app. The nightly report had not
+run there yet: outside n8n, Google accepted the service account's signed token request and the
+report sheet's heading row could be read, but no append has been tried.
 
 ### What is refused, and the limits
 

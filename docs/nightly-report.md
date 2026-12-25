@@ -5,7 +5,8 @@
 The workflow in `workflows/nightly-report.json` appends one row of the day's figures to a Google
 Sheet at 23:50 UTC, through the Sheets REST API, as a Google service account. It is optional: it is
 published only when its [variables](#configuration) are set. It is built and proven against the
-project's mock server. No Google account or sheet exists for the demo.
+project's mock server. The deployment is set to call Google, but no nightly run has been seen there
+yet ([what was checked](#limits)).
 
 ## The row
 
@@ -106,7 +107,8 @@ POST http://egress:8080/google-sheets/v4/spreadsheets/<sheet id>/values/<range>:
 ```
 
 The sheet id and the range are URL-encoded. The encoding leaves `!` as it is and encodes `:`, so
-the default range is sent as `Daily!A%3AK`. It was not tried against Google.
+the default range is sent as `Daily!A%3AK`. The append with this encoded range has not been tried
+against Google.
 
 In the local and test stacks `egress` is the mock. In the deployment it is a forwarding proxy: the
 mock answers by default, and with `google-oauth` and `google-sheets` both in `EGRESS_LIVE` the two
@@ -192,7 +194,9 @@ or by a restart can leave the day `pending` with no alert (not tried).
 
 ## Limits
 
-- Proven against the mock only. No Google account or sheet exists for the demo.
+- The workflow is proven against the mock only. On 2026-12-25, outside n8n, a script did the same
+  token exchange with the service account's key: Google accepted it, and the heading row of the
+  report sheet, shared with the account, could be read with the token.
 - While the mock answers (the default), a configured report records `ok` and the run log says
   `row appended to the sheet`, although nothing reached Google.
 - The mock keeps the requests it receives in memory, the signed assertion among them. Use a
@@ -208,9 +212,9 @@ or by a restart can leave the day `pending` with no alert (not tried).
 - The second try follows a request that got no answer, which the sheet may have taken all the
   same: the row can then be there twice. In the deployment that is mainly the case of the 10
   seconds running out: dropping the call does not undo what the sheet already received.
-- Not tried: anything against Google, including what it answers for a sheet that is not shared or
-  does not exist and how it treats the path; a report through the forwarding proxy; what a workflow
-  timeout or a restart in the middle of a report leaves behind.
+- Not tried: an append to Google through n8n and the forwarding proxy, including how Google treats
+  the encoded path; what Google answers for a sheet that is not shared or does not exist; what a
+  workflow timeout or a restart in the middle of a report leaves behind.
 - A refused connection and a timeout of the Google calls were checked by hand, not by an automated
   test.
 

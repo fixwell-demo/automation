@@ -180,3 +180,48 @@ describe('the smoke test of the deployed image with a workflow that is not in th
     expect(body).toContain('is not registered');
   });
 });
+
+/** One service of the deploy file, without its comment lines. */
+const serviceBlock = (name: string): string => {
+  const lines = deploy.split('\n');
+  const start = lines.indexOf(`  ${name}:`, lines.indexOf('services:'));
+  if (start === -1) throw new Error(`no service ${name}`);
+  const end = lines.findIndex((line, index) => index > start && /^ {0,2}[^ #]/.test(line));
+  return lines
+    .slice(start, end === -1 ? undefined : end)
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+};
+
+describe('the outbound calls of the deployment', () => {
+  it('the egress service runs the forwarding proxy', () => {
+    const egress = serviceBlock('egress');
+
+    expect(egress).toContain("entrypoint: ['node', '/fixwell/egress/server.ts']");
+    expect(egress).toContain('EGRESS_LIVE: ${EGRESS_LIVE:-}');
+    expect(egress).toContain('EGRESS_STANDIN_URL: http://mock:8080');
+    expect(egress).toMatch(/test: .*http:\/\/127\.0\.0\.1:8080\/healthz /);
+    expect(egress).toContain('read_only: true');
+    expect(egress).not.toMatch(/^ {4}ports:/m);
+  });
+
+  it('the mock is reachable from the proxy only', () => {
+    const mock = serviceBlock('mock');
+
+    expect(mock).toContain('networks: [standin]');
+    expect(mock).toContain("entrypoint: ['node', '/fixwell/mock/server.ts']");
+    expect(mock).not.toMatch(/^ {4}ports:/m);
+    expect(serviceBlock('egress')).toContain('networks: [internal, standin]');
+    for (const other of ['automation', 'postgres', 'db-init', 'reset', 'runners']) {
+      expect(serviceBlock(other)).not.toContain('standin');
+    }
+    expect(deploy).toMatch(/^networks:\n(?: {2}.*\n)*? {2}standin:\n {4}internal: true$/m);
+  });
+
+  it('the image carries the proxy', () => {
+    expect(read('deploy/Dockerfile')).toContain(
+      'COPY --chmod=755 egress/src/*.ts /fixwell/egress/',
+    );
+    expect(read('.dockerignore')).toContain('!egress/src/*.ts');
+  });
+});

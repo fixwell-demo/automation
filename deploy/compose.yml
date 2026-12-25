@@ -155,15 +155,38 @@ services:
       - traefik.http.middlewares.automation-runs.ratelimit.burst=10
       - traefik.http.middlewares.automation-runs.ratelimit.sourcecriterion.ipstrategy.depth=1
 
-  # In this deployment the Claude API, HubSpot, Slack and the ops app are stood in for by this mock
-  # server: fixed answers, nothing is passed on. When real accounts exist it must be replaced by a
-  # forwarding proxy with the same name, which the workflows and credentials call.
-  # Never on `edge`: a service called `egress` there would answer other projects too.
+  # Every outbound call of the workflows and credentials goes to `egress`, a forwarding proxy with a
+  # fixed list of allowed calls. The services named in EGRESS_LIVE (comma-separated) go to their real
+  # host; all others go to `mock`, which stands in for them with fixed answers and passes nothing on.
+  # Neither is ever on `edge`: a service called `egress` there would answer other projects too.
   egress:
     <<: *service
     image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
     user: node
-    networks: [internal]
+    depends_on:
+      mock:
+        condition: service_healthy
+    networks: [internal, standin]
+    entrypoint: ['node', '/fixwell/egress/server.ts']
+    environment:
+      EGRESS_LIVE: ${EGRESS_LIVE:-}
+      EGRESS_STANDIN_URL: http://mock:8080
+    mem_limit: 128m
+    read_only: true
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/healthz || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
+  # Only `egress` can reach it: its control API has no authentication, and it keeps the headers of
+  # what it receives, tokens included.
+  mock:
+    <<: *service
+    image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
+    user: node
+    networks: [standin]
     entrypoint: ['node', '/fixwell/mock/server.ts']
     environment:
       # It keeps what it receives in memory.
@@ -311,6 +334,9 @@ networks:
   edge:
     external: true
   internal:
+  # Between the proxy and the mock only, with no way out.
+  standin:
+    internal: true
 
 volumes:
   postgres-data:

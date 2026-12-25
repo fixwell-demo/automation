@@ -312,7 +312,7 @@ describe('connection settings', () => {
     });
   });
 
-  it.each(['migrate.cjs', 'reset.cjs'])(
+  it.each(['migrate.cjs', 'reset.cjs', 'settings.cjs'])(
     '%s exits 78 naming APP_DB_PASSWORD when it is missing',
     (script) => {
       const { status, stdout, stderr } = spawnSync(
@@ -403,6 +403,7 @@ describe('reset', () => {
     failed_steps: 'forward',
     duration_ms: 1200,
     result: 'error',
+    channel: 'form',
   };
 
   const FAILURE = {
@@ -413,12 +414,21 @@ describe('reset', () => {
     message: 'The service was not able to process your request',
   };
 
+  const REPORT = {
+    minutes_ago: 1440,
+    result: 'ok',
+    failed_step: '',
+    inquiries: 7,
+    duration_ms: 900,
+  };
+
   beforeEach(() => {
     file('intake_runs.json', JSON.stringify([RUN]));
     file('workflow_failures.json', JSON.stringify([FAILURE]));
+    file('daily_reports.json', JSON.stringify([REPORT]));
   });
 
-  it('empties the three tables and inserts the fixtures in one transaction', async () => {
+  it('empties the four tables and inserts the fixtures in one transaction', async () => {
     const client = stubClient();
 
     await reset(client, directory, NOW);
@@ -428,10 +438,12 @@ describe('reset', () => {
       'BEGIN',
       "SET LOCAL lock_timeout = '10s'",
       "SET LOCAL statement_timeout = '30s'",
-      'TRUNCATE processed_events, intake_runs, workflow_failures RESTART IDENTITY',
+      'TRUNCATE processed_events, intake_runs, workflow_failures, daily_reports RESTART IDENTITY',
     ]);
     expect(texts.at(-1)).toBe('COMMIT');
-    expect(texts).toHaveLength(7);
+    expect(texts).toHaveLength(8);
+    // The settings come from the environment at start, not from the fixtures.
+    expect(texts.join(' ')).not.toContain('app_settings');
   });
 
   it('passes every value as a parameter, with the time resolved from the offset', async () => {
@@ -450,6 +462,45 @@ describe('reset', () => {
       new Date(NOW - failureOffset * 60_000),
       ...Object.values(failureColumns),
     ]);
+  });
+
+  it('gives a report the UTC day of its time', async () => {
+    const client = stubClient();
+
+    await reset(client, directory, NOW);
+
+    const report = client.calls.find((call) => call.text.startsWith('INSERT INTO daily_reports'));
+    expect(report?.text).toMatch(
+      /^INSERT INTO daily_reports \(at, day, result, failed_step, inquiries, duration_ms\) VALUES/,
+    );
+    expect(report?.values).toEqual([
+      new Date('2026-12-23T12:00:00Z'),
+      '2026-12-23',
+      'ok',
+      '',
+      7,
+      900,
+    ]);
+  });
+
+  // The workflow claims today: a demo row for today would keep it from running.
+  it('has four demo days in the past, three reported and one failed', () => {
+    const rows = JSON.parse(
+      readFileSync(join(ROOT, 'db/fixtures/daily_reports.json'), 'utf8'),
+    ) as (typeof REPORT)[];
+
+    expect(rows).toHaveLength(4);
+    // Whole days, so that the time of the reset never moves a row to another day.
+    expect(rows.map((row) => row.minutes_ago)).toEqual([1, 2, 3, 4].map((days) => days * 1440));
+    expect(rows.filter((row) => row.result === 'ok')).toHaveLength(3);
+    for (const row of rows) {
+      expect(['ok', 'error']).toContain(row.result);
+      if (row.result === 'ok') expect(row.failed_step).toBe('');
+      else expect(['token', 'append', 'database']).toContain(row.failed_step);
+      if (row.result === 'ok') expect(row.inquiries).toBeGreaterThan(0);
+      expect(row.duration_ms).toBeGreaterThan(0);
+    }
+    expect(rows.find((row) => row.result === 'error')?.failed_step).toBe('append');
   });
 
   it.each([
@@ -493,13 +544,21 @@ describe('reset', () => {
   });
 
   // The committed demo data: what a visitor of the run log sees after a reset.
-  it('has six masked runs covering the trades, results and sources, and two failures', () => {
+  it('has eight masked runs covering the trades, results, sources and channels, and two failures', () => {
     const read = (name: string): Record<string, string>[] =>
       JSON.parse(readFileSync(join(ROOT, 'db/fixtures', name), 'utf8')) as Record<string, string>[];
     const runs = read('intake_runs.json');
     const values = (key: string): Set<string | undefined> => new Set(runs.map((run) => run[key]));
 
-    expect(runs).toHaveLength(6);
+    expect(runs).toHaveLength(8);
+    expect(runs.filter((run) => run['channel'] === 'email')).toHaveLength(2);
+    expect(runs.filter((run) => run['channel'] === 'form')).toHaveLength(6);
+    expect(
+      runs
+        .filter((run) => run['channel'] === 'email')
+        .map((run) => run['classification_source'])
+        .sort(),
+    ).toEqual(['fallback', 'model']);
     expect([...values('service_type')]).toEqual(
       expect.arrayContaining(['plumbing', 'electrical', 'cleaning', 'appliance-repair']),
     );
@@ -536,7 +595,16 @@ describe('reset', () => {
       expect(steps.includes('hubspot_contact') && steps.includes('hubspot_deal')).toBe(false);
       expect(run['deal_ok'] === null).toBe(run['contact_ok'] === false);
       expect(run['slack_ok']).toBe(!steps.includes('slack'));
-      expect(run['forward_ok']).toBe(!steps.includes('ops_app'));
+      expect(['form', 'email']).toContain(run['channel']);
+      // An email is not forwarded to the ops app.
+      if (run['channel'] === 'email') {
+        expect(run['forward_ok']).toBeNull();
+        expect(steps).not.toContain('ops_app');
+        // It comes without a selected service.
+        if (run['classification_source'] === 'fallback') expect(run['service_type']).toBe('other');
+      } else {
+        expect(run['forward_ok']).toBe(!steps.includes('ops_app'));
+      }
       expect(run['result']).toBe(steps.length === 0 ? 'ok' : 'error');
       // "Read classification" never gives a fallback another urgency.
       if (run['classification_source'] === 'fallback') expect(run['urgency']).toBe('routine');

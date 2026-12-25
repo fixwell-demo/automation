@@ -38,24 +38,24 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/nightly-report.json
+    tests: tests/integration/nightly-report.test.ts
     runs:
   - skill: inbound-email-imap
     title: Inbound email processed over IMAP
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/mailbox-intake.json
+    tests: tests/integration/mailbox-intake.test.ts
     runs:
   - skill: email-deliverability
     title: Sending domain with SPF, DKIM and DMARC
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: scripts/check-mail-dns.ts
+    tests: tests/unit/mail-dns.test.ts
     runs:
   - skill: workflow-error-handling
     title: Error workflow, retries and a tested failure path

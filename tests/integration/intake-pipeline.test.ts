@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
-import { intakeRuns, renameTable, type IntakeRun } from '../helpers/app-db.ts';
+import { clearFormEvents, intakeRuns, renameTable, type IntakeRun } from '../helpers/app-db.ts';
 import {
   activeExecutions,
   deleteCredential,
@@ -177,7 +177,11 @@ const claudeAnswers = (content: unknown[], stopReason = 'end_turn'): Promise<voi
     body: { id: 'msg_test', type: 'message', content, stop_reason: stopReason },
   });
 
-beforeEach(resetMock);
+// This file alone sends more inquiries than the hourly cap lets through: each test starts at zero.
+beforeEach(async () => {
+  await clearFormEvents();
+  await resetMock();
+});
 
 describe('an inquiry when every service answers', () => {
   it('is classified, put into the CRM, announced and forwarded', async () => {
@@ -310,6 +314,14 @@ describe('an inquiry when every service answers', () => {
       },
       crm: { contact_id: '9001', deal_id: '7001' },
     });
+  });
+
+  it('is recorded as one of the form', async () => {
+    const run = await triage();
+    const ref = run.event.id.slice(0, 8);
+
+    await expect.poll(() => intakeRuns(ref), { timeout: 30_000 }).toHaveLength(1);
+    expect((await intakeRuns(ref))[0]).toMatchObject({ channel: 'form', forward_ok: true });
   });
 
   it('is listed as running until the last call has been answered', async () => {

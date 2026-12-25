@@ -5,7 +5,7 @@ import { compose, succeeded } from './env.ts';
 
 const { env, n8nUrl, mocksUrl, ownerPassword } = inject('stack');
 
-const SERVICES = ['mocks', 'n8n', 'postgres', 'runners'];
+const SERVICES = ['mail', 'mocks', 'n8n', 'postgres', 'runners'];
 // Below the test timeout, so that a hanging command is named in the failure.
 const QUICK_TIMEOUT_MS = 30_000;
 
@@ -166,7 +166,8 @@ describe('containers', () => {
 
     expect(new Set(ports.map((p) => p.host))).toEqual(new Set(['127.0.0.1']));
     expect(new Set(ports.map((p) => `${p.service}:${String(p.port)}`))).toEqual(
-      new Set(['n8n:15678', 'mocks:18089']),
+      // The last one, IMAP, is published by tests/integration/compose.test.yml only.
+      new Set(['n8n:15678', 'mocks:18089', 'mail:13025', 'mail:18090', 'mail:13143']),
     );
   });
 });

@@ -63,6 +63,21 @@ services:
       # The application database: for scripts/migrate.sh, the reset and the n8n credential.
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
 
+      # The mailbox of the intake, turned into a credential like the secrets above. All of host,
+      # user and password, or none: without them no mailbox credential is made.
+      IMAP_HOST: ${IMAP_HOST:-}
+      IMAP_PORT: ${IMAP_PORT:-}
+      IMAP_SECURE: ${IMAP_SECURE:-}
+      IMAP_USER: ${IMAP_USER:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+
+      # The Google sheet of the nightly report: the service account's address and base64-encoded
+      # key, and the sheet id, all three or none. The range has a default.
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: ${GOOGLE_SERVICE_ACCOUNT_EMAIL:-}
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: ${GOOGLE_SERVICE_ACCOUNT_KEY_B64:-}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      GOOGLE_SHEET_RANGE: ${GOOGLE_SHEET_RANGE:-}
+
       # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
       # default, set here so that it cannot change unnoticed.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'
@@ -145,6 +160,42 @@ services:
     networks:
       default:
         aliases: [egress]
+
+  # Stands in for the mailbox, locally and in the tests only: it accepts mail over SMTP and serves
+  # it over IMAP. Mail is kept in memory. The deployment never has it.
+  mail:
+    <<: *service
+    image: greenmail/standalone:2.1.18@sha256:11ba29c211422f2fcceeec22b963fa7cec888a6737a754bfefaf45ea5098a73a
+    environment:
+      # Its own default options switch authentication off. An account is <login>@example.com.
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.all
+        -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.users=${IMAP_USER:?set IMAP_USER in .env}:${IMAP_PASSWORD:?set IMAP_PASSWORD in .env}@example.com
+      JAVA_OPTS: -Djava.net.preferIPv4Stack=true -Xmx128m
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    mem_limit: 256m
+    # SMTP to send test mail to, and the API that lists and removes it, which asks for no login.
+    # IMAP stays inside the network.
+    ports:
+      - 127.0.0.1:${MAIL_SMTP_HOST_PORT:-3025}:3025
+      - 127.0.0.1:${MAIL_API_HOST_PORT:-8090}:8080
+    healthcheck:
+      # The image has no curl or wget.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080;
+          printf "GET /api/service/readiness HTTP/1.0\r\n\r\n" >&3;
+          grep -q " 200 " <&3
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
 volumes:
   postgres-data:

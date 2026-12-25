@@ -1,9 +1,10 @@
 #!/bin/sh
 # Builds the deployed image and runs deploy/compose.yml with it the way the server does, with
 # generated secrets and a network of its own in place of `edge`, then checks the result, including
-# signed inquiries through the intake workflow against the mock server of the stack, after the
-# first start and after a restart, the public run log, and the application database with its `reset`
-# service.
+# signed inquiries through the intake workflow and the forwarding proxy to the mock server of the
+# stack, after the first start and after a restart, the calls the proxy refuses, the public run log,
+# and the application database with its `reset` service. A published workflow that is not in the
+# image has to be unpublished by a restart.
 # Everything it creates is named automation-smoke..., apart from the image tag, and is removed.
 #
 # KEEP_IMAGE=1  keep the ghcr.io/fixwell-demo/automation:smoke tag
@@ -192,7 +193,9 @@ fetch(`http://automation:5678/webhook/runs?skill=${process.argv[1]}`, {
 
 # Checks such a line. `refusal` takes the expected "<status> <body>". Everything else expects the
 # list: `run` also the successful run of a smoke inquiry at the given time (the list names no event),
-# `fixtures` also exactly the demo rows. The body is public, so it may be printed.
+# `fixtures` also exactly the demo rows, `email-fixtures` exactly the two of them that came in as
+# email, as the email skill words them, `report-fixtures` exactly the demo days of the nightly
+# report. The body is public, so it may be printed.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 run_log_check='
 const [wanted, value] = process.argv.slice(1);
@@ -217,17 +220,39 @@ if (wanted === "run") {
   );
   if (!found) fail(`the run of ${value} is not listed`);
 }
-if (wanted === "fixtures") {
-  const fixtures = require("./db/fixtures/intake_runs.json")
-    .sort((a, b) => a.minutes_ago - b.minutes_ago)
-    .map((row) => [
-      `${row.service_type} inquiry from ${row.masked_name} (${row.masked_email})`,
-      `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`,
+if (wanted === "fixtures" || wanted === "email-fixtures") {
+  const email = wanted === "email-fixtures";
+  const outcome = (ok) => (ok === null ? "skipped" : ok ? "ok" : "failed");
+  const rows = require("./db/fixtures/intake_runs.json")
+    .filter((row) => !email || row.channel === "email")
+    .sort((a, b) => a.minutes_ago - b.minutes_ago);
+  if (email && rows.length !== 2) fail("not two email demo rows");
+  const fixtures = rows.map((row) => {
+    const classified = `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`;
+    const crm = `contact ${outcome(row.contact_ok)}, deal ${outcome(row.deal_ok)}`;
+    return [
+      `${email ? "email" : row.service_type} inquiry from ${row.masked_name} (${row.masked_email})`,
+      email ? `${classified}; ${crm}; alert ${row.slack_ok ? "posted" : "failed"}` : classified,
       row.duration_ms,
       row.result,
-    ]);
+    ];
+  });
   const listed = runs.map((run) => [run.input, run.output, run.duration_ms, run.result]);
   if (JSON.stringify(listed) !== JSON.stringify(fixtures)) fail("not the demo rows");
+}
+if (wanted === "report-fixtures") {
+  const rows = require("./db/fixtures/daily_reports.json")
+    .sort((a, b) => a.minutes_ago - b.minutes_ago);
+  // The day of a demo report is the UTC day of its time.
+  const fixtures = rows.map((row, index) => [
+    `report for ${String(runs[index]?.at).slice(0, 10)}` +
+      (row.inquiries === null ? "" : `: ${row.inquiries} inquiries`),
+    row.result === "ok" ? "row appended to the sheet" : `failed at ${row.failed_step}`,
+    row.duration_ms,
+    row.result,
+  ]);
+  const listed = runs.map((run) => [run.input, run.output, run.duration_ms, run.result]);
+  if (JSON.stringify(listed) !== JSON.stringify(fixtures)) fail("not the demo days");
 }'
 
 # Takes the skill, then the arguments of the check above. Polls: n8n serves a published workflow
@@ -267,9 +292,9 @@ wait_for_webhooks() {
   step '/webhook/runs lists runs for the hub'
 }
 
-# Runs inside the stack, the only place the mock is reachable from, with the event id of one
-# inquiry as its argument: only requests made for that inquiry count. It names what is missing and
-# never prints a recorded request: their headers hold the tokens.
+# Runs in the mock's own container (only the proxy reaches it, and passes none of its control API
+# on), with the event id of one inquiry as its argument: only requests made for that inquiry count.
+# It names what is missing and never prints a recorded request: their headers hold the tokens.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 mock_script='
 const id = process.argv[1];
@@ -281,7 +306,7 @@ const wanted = [
   ["slack /api/chat.postMessage", id],
   ["ops-app /api/webhooks/automation", id],
 ];
-fetch("http://egress:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
+fetch("http://127.0.0.1:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
   .then((response) => response.json())
   .then(({ requests }) => {
     const missing = wanted
@@ -306,11 +331,191 @@ assert_intake_reaches_the_mock() {
   [ -n "$id" ] || fail "a signed inquiry was not accepted: $answer"
   step 'a signed inquiry is accepted'
   deadline=$(($(date +%s) + 60))
-  until missing=$(compose exec -T automation node -e "$mock_script" "$id" 2>&1); do
+  until missing=$(compose exec -T mock node -e "$mock_script" "$id" 2>&1); do
     [ "$(date +%s)" -lt "$deadline" ] || fail "the mock after 60s: $missing"
     sleep 2
   done
   step 'the mock received its Claude, HubSpot, Slack and ops app requests'
+}
+
+# Runs in the n8n container, which reaches the proxy and must not reach the mock. It uses node:http,
+# which tells a refusal of the proxy from a failed connection. It exits 0 only after every probe has
+# run and passed: Node also exits, without a word, when a promise is left unsettled.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+refusal_script='
+const http = require("node:http");
+process.exitCode = 1;
+const call = (method, url) => new Promise((resolve) => {
+  let answered = false;
+  const cut = () => resolve("cut off");
+  const request = http.request(url, { method, timeout: 5000 }, (response) => {
+    answered = true;
+    let body = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk) => { body += chunk; });
+    response.on("end", () => resolve(`${response.statusCode} ${body}`));
+    response.on("error", cut);
+    response.on("close", cut);
+  });
+  request.on("timeout", () => request.destroy(new Error("timeout")));
+  // After the headers of an answer, a failure does not mean that there was no connection.
+  request.on("error", (error) =>
+    resolve(answered ? "cut off" : `no connection: ${error.code || error.message}`));
+  request.end();
+});
+(async () => {
+  let passed = true;
+  for (const [method, url] of [
+    ["POST", "http://egress:8080/slack/api/users.list"],
+    ["GET", "http://egress:8080/__control/requests"],
+  ]) {
+    const answer = await call(method, url);
+    if (answer !== `404 {"error":"not_allowed"}`) {
+      // Only the start of it: an answer of the control API would hold tokens.
+      console.log(`${method} ${url}: ${answer.slice(0, 3)}, not refused`);
+      passed = false;
+    }
+  }
+  const direct = await call("GET", "http://mock:8080/__control/health");
+  if (!direct.startsWith("no connection: ")) {
+    console.log(`the mock is reachable from n8n: ${direct.slice(0, 3)}`);
+    passed = false;
+  }
+  if (passed) process.exitCode = 0;
+})();'
+
+# Runs in the mock's container: the refused Slack call must not have been passed on.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+refused_call_script='
+fetch("http://127.0.0.1:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
+  .then((response) => response.json())
+  .then(({ requests }) => {
+    if (!requests.some((r) => r.path === "/api/users.list")) return;
+    console.log("the mock received /api/users.list");
+    process.exit(1);
+  })
+  .catch((error) => {
+    console.log(error.message);
+    process.exit(1);
+  });'
+
+assert_proxy_refuses_other_calls() {
+  answer=$(compose exec -T automation node -e "$refusal_script" 2>&1) || fail "the proxy: $answer"
+  answer=$(compose exec -T mock node -e "$refused_call_script" 2>&1) || fail "the mock: $answer"
+  step 'the proxy refuses other calls, and n8n cannot reach the mock itself'
+}
+
+# The deployment has no mailbox: the mailbox workflow is imported, but not published, and the start
+# says so.
+assert_mailbox_workflow_is_left_unpublished() {
+  all=$(compose exec -T automation n8n list:workflow --onlyId 2>&1) ||
+    fail "listing the workflows failed: $all"
+  printf '%s\n' "$all" | grep -qxF fixwellMailbox001 || fail 'the mailbox workflow is not in n8n'
+  active=$(compose exec -T automation n8n list:workflow --active=true --onlyId 2>&1) ||
+    fail "listing the active workflows failed: $active"
+  if printf '%s\n' "$active" | grep -qxF fixwellMailbox001; then
+    fail 'the mailbox workflow is active without a mailbox'
+  fi
+  # Not "id": that holds the id of the inquiry, which the later checks look for.
+  for workflow in fixwellErrors0001 fixwellHealth0001 fixwellIntake0001 fixwellRuns000001; do
+    printf '%s\n' "$active" | grep -qxF "$workflow" || fail "$workflow is not active"
+  done
+  log=$(compose logs --no-color automation 2>&1) || fail 'reading the log of automation failed'
+  for line in \
+    'not published: Mailbox intake (no mailbox configured)' \
+    'left out fixwellCredImap001 (imap)'; do
+    printf '%s\n' "$log" | grep -qF "$line" || fail "the start did not print: $line"
+  done
+  step 'the mailbox workflow is imported and not published'
+}
+
+# Nor a Google sheet: the report workflow is imported, but not published, and the start says so.
+assert_report_workflow_is_left_unpublished() {
+  all=$(compose exec -T automation n8n list:workflow --onlyId 2>&1) ||
+    fail "listing the workflows failed: $all"
+  printf '%s\n' "$all" | grep -qxF fixwellReport0001 || fail 'the report workflow is not in n8n'
+  active=$(compose exec -T automation n8n list:workflow --active=true --onlyId 2>&1) ||
+    fail "listing the active workflows failed: $active"
+  if printf '%s\n' "$active" | grep -qxF fixwellReport0001; then
+    fail 'the report workflow is active without a Google sheet'
+  fi
+  log=$(compose logs --no-color automation 2>&1) || fail 'reading the log of automation failed'
+  for line in \
+    'not published: Nightly report (no Google sheet configured)' \
+    'left out fixwellCredGoogle1 (jwtAuth)' \
+    'settings: no Google sheet configured, no keys to remove'; do
+    printf '%s\n' "$log" | grep -qF "$line" || fail "the start did not print: $line"
+  done
+  step 'the report workflow is imported and not published'
+}
+
+# A workflow that no file in the repository holds, as one made by hand in the editor would be.
+stale_id=smokeStaleCheck01
+stale_answer='{"stale":"check"}'
+stale_workflow='{"id":"smokeStaleCheck01","name":"Smoke: not in the repository","nodes":[
+{"id":"5a1e0000-0000-4000-8000-000000000001","name":"Webhook","type":"n8n-nodes-base.webhook",
+"typeVersion":2,"position":[0,0],"webhookId":"5a1e0000-0000-4000-8000-000000000002",
+"parameters":{"httpMethod":"GET","path":"stale-check","responseMode":"lastNode","options":{}}},
+{"id":"5a1e0000-0000-4000-8000-000000000003","name":"Answer","type":"n8n-nodes-base.set",
+"typeVersion":3.4,"position":[220,0],"parameters":{"assignments":{"assignments":[
+{"id":"stale","name":"stale","type":"string","value":"check"}]},"options":{}}}],
+"connections":{"Webhook":{"main":[[{"node":"Answer","type":"main","index":0}]]}},
+"settings":{"executionOrder":"v1","saveDataSuccessExecution":"none"}}'
+
+# Adds it to the running stack with the n8n CLI, and waits until the server serves its webhook.
+publish_stale_workflow() {
+  # shellcheck disable=SC2016 # expanded by the shell in the container
+  output=$(compose exec -T automation sh -c 'printf %s "$1" >/tmp/stale-check.json' sh \
+    "$stale_workflow" 2>&1) || fail "writing the stale workflow failed: $output"
+  output=$(compose exec -T automation n8n import:workflow --input=/tmp/stale-check.json 2>&1) ||
+    fail "importing the stale workflow failed: $output"
+  output=$(compose exec -T automation n8n publish:workflow --id="$stale_id" 2>&1) ||
+    fail "publishing the stale workflow failed: $output"
+  deadline=$(($(date +%s) + 90))
+  while :; do
+    body=$(get /webhook/stale-check 2>&1) || true
+    [ "$body" != "$stale_answer" ] || break
+    [ "$(date +%s)" -lt "$deadline" ] || fail "/webhook/stale-check not answering after 90s: $body"
+    sleep 2
+  done
+  step 'a workflow that is not in the repository is published and answers'
+}
+
+# Prints "<status> <body>" of its webhook. wget would not show the body of a 404.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+stale_webhook_script='
+fetch("http://automation:5678/webhook/stale-check", { signal: AbortSignal.timeout(5000) })
+  .then(async (response) => console.log(response.status, await response.text()))
+  .catch((error) => {
+    console.log(error.message);
+    process.exit(1);
+  });'
+
+# The start unpublishes it, without deleting it. A starting n8n first serves the webhooks it had
+# registered and only then applies the unpublish, so this one can still answer for a moment.
+assert_stale_workflow_is_unpublished() {
+  log=$(compose logs --no-color automation 2>&1) || fail 'reading the log of automation failed'
+  printf '%s\n' "$log" | grep -qF "unpublished: $stale_id (not in the repository)" ||
+    fail 'the start did not say that it unpublished the stale workflow'
+  active=$(compose exec -T automation n8n list:workflow --active=true --onlyId 2>&1) ||
+    fail "listing the active workflows failed: $active"
+  if printf '%s\n' "$active" | grep -qxF "$stale_id"; then
+    fail 'the stale workflow is still published'
+  fi
+  all=$(compose exec -T automation n8n list:workflow --onlyId 2>&1) ||
+    fail "listing the workflows failed: $all"
+  printf '%s\n' "$all" | grep -qxF "$stale_id" || fail 'the stale workflow was removed'
+  deadline=$(($(date +%s) + 60))
+  while :; do
+    answer=$(docker run --rm --name "$probe" --network "$network" --entrypoint node "$image" \
+      -e "$stale_webhook_script" 2>&1) || true
+    case $answer in
+      '404 '*'is not registered'*) break ;;
+    esac
+    [ "$(date +%s)" -lt "$deadline" ] || fail "/webhook/stale-check still answers after 60s: $answer"
+    sleep 2
+  done
+  step 'the restart unpublished it: its webhook is not registered'
 }
 
 # /webhook/ is routed publicly but matches no webhook: it must answer 404, without the editor page.
@@ -469,6 +674,10 @@ console.log(` | ${list("intake_runs", "event_ref")} | ${list("workflow_failures"
   step 'the reset service leaves exactly the fixture rows'
   wait_for_run_log n8n-ai-inquiry-triage fixtures
   step 'the run log is back to the fixture runs'
+  wait_for_run_log inbound-email-imap email-fixtures
+  step 'the run log shows the two email runs of the fixtures on their own'
+  wait_for_run_log google-workspace-apis report-fixtures
+  step 'the run log shows the demo days of the nightly report'
 }
 
 probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | head -n 1)
@@ -478,6 +687,9 @@ step 'first start'
 up
 wait_for_webhooks
 assert_intake_reaches_the_mock
+assert_proxy_refuses_other_calls
+assert_mailbox_workflow_is_left_unpublished
+assert_report_workflow_is_left_unpublished
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
 assert_no_page_on_bare_webhook_path
@@ -510,24 +722,31 @@ for container in $containers; do
   step "$name: user $uid, no host port"
 done
 
-# A service called egress on the shared network would answer other projects too.
-egress=$(compose ps -q egress)
-[ -n "$egress" ] || fail 'no egress container'
-networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$egress")
-[ "$networks" = "${project}_internal " ] || fail "egress is attached to: $networks"
-ports=$(docker inspect -f '{{len .HostConfig.PortBindings}} {{.HostConfig.PublishAllPorts}}' "$egress")
-[ "$ports" = '0 false' ] || fail 'egress publishes a host port'
-step "egress is on ${project}_internal only and publishes no port"
+# A service called egress on the shared network would answer other projects too, and the mock is
+# for the proxy alone. Takes a service and the networks it has to be on, in name order.
+assert_networks_and_no_port() {
+  container=$(compose ps -q "$1")
+  [ -n "$container" ] || fail "no $1 container"
+  networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$container")
+  [ "$networks" = "$2 " ] || fail "$1 is attached to: $networks"
+  ports=$(docker inspect -f '{{len .HostConfig.PortBindings}} {{.HostConfig.PublishAllPorts}}' "$container")
+  [ "$ports" = '0 false' ] || fail "$1 publishes a host port"
+  step "$1 is on $2 only and publishes no port"
+}
+assert_networks_and_no_port egress "${project}_internal ${project}_standin"
+assert_networks_and_no_port mock "${project}_standin"
 
 step 'second up'
 up
 wait_for_webhooks
 
+publish_stale_workflow
 step 'restart of automation'
 restarted=$(date +%s)
 compose restart automation
 wait_for_webhooks
 step "the webhooks answered $(($(date +%s) - restarted))s after the restart began"
+assert_stale_workflow_is_unpublished
 # The credentials were imported again, this time next to the data key n8n made for itself.
 assert_intake_reaches_the_mock
 assert_run_log_shows_the_inquiry

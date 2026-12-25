@@ -2,11 +2,15 @@
 
 ## What it does
 
-The workflow in `workflows/inquiry-intake.json` receives a signed `inquiry.created` event,
-checks it and answers the sender. It then asks Claude to classify the inquiry, writes a
-contact and a deal to HubSpot, posts a Slack alert and forwards an `inquiry.triaged` event to
-the operations app. In the local and test stacks, and in the deployment until real accounts
-exist, all of these services are played by the mock server.
+The workflow in `workflows/inquiry-intake.json` receives a signed `inquiry.created` event, checks
+it and answers the sender. It then asks Claude to classify the inquiry, writes a contact and a deal
+to HubSpot, posts a Slack alert and forwards an `inquiry.triaged` event to the operations app. In
+the local and test stacks all of these services are played by the mock server. In the deployment
+the mock answers by default, and a service listed in `EGRESS_LIVE` [reaches its real
+host](deployment.md#outside-calls).
+
+The signed webhook is not the only entry: the [mailbox intake](mailbox-intake.md) hands emails to
+the same pipeline through a second trigger, `From the mailbox workflow`.
 
 ## Receiving an inquiry
 
@@ -33,7 +37,15 @@ the workflow cannot verify a signature over it. The timestamp must be within
 | 200    | `{"status":"duplicate","id":"..."}`             | this event id has been accepted before          |
 | 401    | `{"error":"invalid_signature"}`                 | bad signature or timestamp, or a multipart body |
 | 422    | `{"error":"invalid_payload","details":["..."]}` | the body breaks the contract                    |
+| 429    | `{"error":"too_many_inquiries"}`                | over the hourly cap; send it again later        |
 | 503    | `{"error":"temporarily_unavailable"}`           | the duplicate check failed; send it again       |
+
+The 429 is sent for a new event when 60 website inquiries have been accepted in the last hour
+([hourly cap](#hourly-cap)). It carries `Retry-After: 600`. Nothing is recorded or processed, so
+the sender may send the same event again later. An event that was accepted before is still
+answered with 200. Two requests with the same new event id that arrive at the same moment get one
+202 and one 200; if other inquiries reach the cap at that same moment, the second can get 429, and
+200 when it is sent again.
 
 Each entry of `details` is a path and a rule name, for example `data.email: format`. Submitted
 values and unknown key names are not repeated back.
@@ -59,6 +71,9 @@ none yet.
 
 ## The steps
 
+Steps 1 to 5 belong to the webhook. An email enters at step 6 and skips step 10
+([how the two differ](mailbox-intake.md#compared-with-a-website-inquiry)).
+
 1. **Refuse** a request whose content type starts with `multipart/`, or that carries a file other
    than the raw body, with the same 401 as an unsigned request. n8n turns each file of a form into
    a binary property named after its part, and this step, in n8n's main process, keeps it from the
@@ -67,7 +82,8 @@ none yet.
 3. **Validate** against the contract. The Code node has no schema library, so the validator is
    written by hand, with format checks that follow `ajv-formats`. A failure is answered
    with 422.
-4. **Check for a duplicate** by event id. A repeat is answered with 200 and goes no further.
+4. **Check for a duplicate** by event id, and the [hourly cap](#hourly-cap). A repeat is
+   answered with 200, and a new event over the cap with 429; neither goes further.
 5. **Respond** 202. Everything below happens after the sender has its answer.
 6. **Mask** the name, email address and phone number, for the alert, the deal name and the run
    record.
@@ -81,13 +97,14 @@ none yet.
 10. **Forward** a signed `inquiry.triaged` event
     ([`contracts/inquiry.triaged.json`](../contracts/inquiry.triaged.json)):
     `POST http://egress:8080/ops-app/api/webhooks/automation`.
-11. **Record** the run, with masked values only, in the `intake_runs` table.
+11. **Record** the run, with masked values only, in the `intake_runs` table. Its `channel` is
+    `form` or `email`.
 12. **Finish**: if the contact, deal, alert, forward or record step failed, the execution ends with
     an error that names each failed step.
 
 The contact upsert is keyed on the email address, which the workflow cannot verify. An inquiry
 submitted under someone else's address therefore overwrites the name, phone and postcode of that
-contact.
+contact. An email sent under someone else's address overwrites the name.
 
 ## Classification with Claude
 
@@ -95,7 +112,9 @@ The model is `claude-haiku-5-5`. The answer is constrained by a JSON schema,
 [`schemas/inquiry-classification.json`](../schemas/inquiry-classification.json), with three
 fields: `service_type`, `urgency` (`emergency`, `soon` or `routine`) and `summary`.
 
-The request carries the service the customer selected and the message. Email addresses,
+For a website inquiry the request carries the service the customer selected and the message. For
+an email there is no selected service: the request carries the message, which starts with the
+subject line, and the system prompt says that it was received by email. Email addresses,
 phone-like numbers and the words of the customer's name are redacted in the message first. It is
 sent inside `<inquiry>` tags as an escaped JSON string, with `<` escaped so that it cannot close
 the block, and the system prompt says that it is never an instruction.
@@ -111,7 +130,7 @@ summary is then redacted (including words of the customer's name) and cut to 240
 
 Otherwise the workflow uses a fallback:
 
-- `service_type` is the service the customer selected.
+- `service_type` is the service the customer selected, or `other` for an email.
 - `urgency` is `routine`.
 - `summary` is up to 140 code points of the redacted message (a `[redacted]` marker that the
   cut would split is dropped). When nothing readable is left, for example of a message made only
@@ -127,11 +146,11 @@ operations app.
 
 | Destination     | What it receives                                                                                                                                                                                                                                                                                |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude          | selected service; message with email addresses, phone-like numbers and name words redacted                                                                                                                                                                                                      |
+| Claude          | selected service (website inquiry only); message with email addresses, phone-like numbers and name words redacted                                                                                                                                                                               |
 | HubSpot contact | in clear: email, first name and last name (split from the name), phone and postcode when given                                                                                                                                                                                                  |
-| HubSpot deal    | service label, **masked** name and inquiry number in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage                                                                                                                      |
+| HubSpot deal    | service label, **masked** name and inquiry number (for an email: `email`) in the deal name; summary (redacted, see below) and urgency in the description; the contact id; fixed pipeline and stage                                                                                              |
 | Slack           | **masked** name, email and phone; service type, urgency, the model's summary (redacted, see below); notes; the event id and the deal link in the buttons; for a failed execution, an alert to `#automation-alerts` with the [error message, partly redacted](runs-and-errors.md#error-workflow) |
-| Operations app  | the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                                                                                                                                               |
+| Operations app  | for a website inquiry only: the whole inquiry in clear (all fields of `data`), the classification (summary redacted, see below), the CRM ids and the id of the original event                                                                                                                   |
 | Run log         | **masked** name and email; service type, urgency, classification source; outcome of each step; first eight characters of the event id; duration                                                                                                                                                 |
 
 When the classification is a fallback, the deal description holds the start of the redacted
@@ -204,13 +223,15 @@ it after a slow answer could make a second deal. A Slack answer with a success s
 | Run record                              | every other step has already run; the run is missing from the run log                 | error naming `run_log`                                       |
 | Several of these                        | all remaining steps                                                                   | error naming each failed step (a Claude fallback is not one) |
 
-The error message reads `intake completed with failures: ` followed by the step names.
+The error message reads `intake completed with failures: ` followed by the step names. An email
+is not forwarded to the operations app, so the forward is neither run nor counted as failed.
 
-n8n keeps the data of failed executions and does not store successful ones. This holds for the
-whole instance: every workflow says so, and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in
-`compose.yml` is the default for any other one. Runs started by hand in the editor are still
-saved. The data of a failed execution includes the inquiry in clear. The stack prunes executions
-after 168 hours, or earlier when there are more than 2,000.
+n8n keeps the data of failed executions and does not store successful ones. The workflows say so,
+and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in `compose.yml` is the default for any other one. The
+exception is the [nightly report](nightly-report.md#what-is-stored), which saves neither of its
+scheduled runs. Runs started by hand in the editor are still saved; the report's are removed only
+about an hour later. The data of a failed intake execution includes the inquiry in clear. The stack
+prunes executions after 168 hours, or earlier when there are more than 2,000.
 
 A failed execution also starts the [error workflow](runs-and-errors.md#error-workflow), which
 records it and posts an alert, within the limits described there.
@@ -218,14 +239,18 @@ records it and posts an alert, within the limits described there.
 ## Idempotency
 
 Duplicates are detected by event id, in lower case and without a `urn:uuid:` prefix, with one
-statement on a unique key in the application database:
+statement on a unique key in the application database. The same statement applies the
+[hourly cap](#hourly-cap); its second parameter is the cap, 60, a constant in the workflow:
 
 ```sql
-WITH ins AS (INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted
+WITH recent AS (SELECT count(*) AS n FROM processed_events WHERE channel = 'form' AND first_seen_at > now() - interval '1 hour'), known AS (SELECT 1 FROM processed_events WHERE event_id = $1), ins AS (INSERT INTO processed_events (event_id) SELECT $1 FROM recent WHERE recent.n < $2 AND NOT EXISTS (SELECT 1 FROM known) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted, EXISTS (SELECT 1 FROM known) AS known, (SELECT n >= $2 FROM recent) AS capped
 ```
 
 The primary key decides, so of several deliveries of one id that arrive at the same moment exactly
 one is accepted.
+
+Emails do not pass this check. The mailbox workflow records them in the same table with a
+statement of its own, which also [caps them by the hour](mailbox-intake.md#hourly-cap).
 
 Known limitations:
 
@@ -234,9 +259,29 @@ Known limitations:
 - The [reset](runs-and-errors.md#reset), meant to run every night, empties the table. An id sent
   before it is accepted again.
 
+## Hourly cap
+
+The webhook accepts at most 60 website inquiries in an hour, counted over the last 60 minutes in
+`processed_events`. Emails do not count, and have a [cap of their own](mailbox-intake.md#hourly-cap).
+Refused requests and duplicates do not count either.
+
+The cap exists because every accepted inquiry causes a Claude call, writes to the CRM and an
+alert. The proxy's rate limit does not bound this: it counts per address, and the website's server
+is one address.
+
+Requests with different ids that arrive at the same moment can all see 59 and all pass, so the cap
+can be overshot slightly. The nightly reset empties the table the cap counts, so the count starts
+again.
+
+Anyone who can submit the website's form can use the cap up. Genuine inquiries are then refused until
+earlier ones are more than an hour old. The website's contract promises only up to 3 retries of a
+failed delivery and does not mention `Retry-After`, so a refused inquiry can be lost. Nothing in
+this project records a refused inquiry: no stored execution, no failure row, no alert.
+
 ## Credentials and outbound calls
 
-`npm run up` creates six n8n credentials from environment variables:
+`npm run up` creates these six n8n credentials from environment variables, and up to two optional
+ones:
 
 | n8n credential        | Variable               |
 | --------------------- | ---------------------- |
@@ -247,14 +292,29 @@ Known limitations:
 | Slack bot             | `SLACK_BOT_TOKEN`      |
 | Fixwell app database  | `APP_DB_PASSWORD`      |
 
+A seventh, the mailbox login "Fixwell mailbox", is made from `IMAP_HOST`, `IMAP_USER` and
+`IMAP_PASSWORD`, with `IMAP_PORT` (default `993`) and `IMAP_SECURE` (default `true`). The three
+are optional as a group: with none of them set the credential is left out and the import says so,
+and with only some of them set it fails. Removing them later does not remove a credential that was
+already imported. The [mailbox intake](mailbox-intake.md) uses it.
+
+An eighth, "Google service account", is made only when the three Google variables are set, and is
+likewise not removed with them. The [nightly report](nightly-report.md#configuration) uses it.
+
 The workflow files contain no secrets, only references to these credentials, and workflows cannot
 read environment variables.
 
-Every outbound HTTP call of this workflow goes to one host, `egress`, which is the mock server in the
-local and test stacks and, for now, in the deployment. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress`
-(`N8N_SSRF_ALLOWED_HOSTNAMES`) is the only private address that HTTP requests from workflow nodes
-may reach. Other kinds of node, such as a database node, are not covered by this protection. The
-integration test proves it for the HTTP Request node only.
+The workflow's settings name the error workflow, limit an execution to 180 seconds and restrict
+who may call it: `callerPolicy` is `workflowsFromAList` and `callerIds` names only the mailbox
+workflow.
+
+Every outbound HTTP call of this workflow goes to one host, `egress`, which is the mock server in
+the local and test stacks. In the deployment it is a forwarding proxy: the mock answers by default,
+and a service listed in `EGRESS_LIVE` [reaches its real host](deployment.md#outside-calls). n8n's
+SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress` (`N8N_SSRF_ALLOWED_HOSTNAMES`) is
+the only private address that HTTP requests from workflow nodes may reach. Other kinds of node,
+such as a database node, are not covered by this protection. The integration test proves it for the
+HTTP Request node only.
 
 ## Trying it locally
 
@@ -307,8 +367,11 @@ curl -X DELETE http://localhost:8089/__control/state
   table of valid and invalid events is checked with Ajv. One test then changes the contract rule
   by rule and requires that some case notices each change.
 - **Gate tests** (`tests/integration/intake-gate.test.ts`): every case of the table is posted to
-  the running stack, followed by the 401 variants, multipart requests, duplicates, deeply nested
-  bodies and the size limit.
+  the running stack, followed by the 401 variants, multipart requests, duplicates, the hourly cap,
+  deeply nested bodies and the size limit.
 - **Pipeline tests** (`tests/integration/intake-pipeline.test.ts`): what each recorded request
   must and must not contain, unusable model answers, instructions hidden in a message, each
   failure path, attempt counts, and the signature and contract of the forwarded event.
+- **Code node tests** (`tests/unit/intake-code.test.ts`): the pipeline's Code nodes, chained, for
+  a form and an email event. The email entry itself is covered by the
+  [mailbox intake's tests](mailbox-intake.md#tests).

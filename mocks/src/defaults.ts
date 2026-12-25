@@ -49,4 +49,33 @@ export const defaultRules: RuleInput[] = [
     status: 202,
     body: { status: 'accepted' },
   },
+  // The Google APIs of the nightly report.
+  {
+    service: 'google-oauth',
+    method: 'POST',
+    path: '/token',
+    body: {
+      access_token: 'mock-access-token',
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: 'https://www.googleapis.com/auth/spreadsheets',
+    },
+  },
+  // No path: the one of an append holds the spreadsheet id and the range, and a rule matches a
+  // path only as a whole.
+  {
+    service: 'google-sheets',
+    method: 'POST',
+    body: {
+      spreadsheetId: 'mock-spreadsheet-id',
+      tableRange: 'Daily!A1:K1',
+      updates: {
+        spreadsheetId: 'mock-spreadsheet-id',
+        updatedRange: 'Daily!A2:K2',
+        updatedRows: 1,
+        updatedColumns: 11,
+        updatedCells: 11,
+      },
+    },
+  },
 ];

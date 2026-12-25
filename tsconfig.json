@@ -13,5 +13,5 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true
   },
-  "include": ["mocks/src", "scripts", "tests", "vitest.config.ts"]
+  "include": ["egress/src", "mocks/src", "scripts", "tests", "vitest.config.ts"]
 }

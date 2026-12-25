@@ -1,0 +1,489 @@
+{
+  "id": "fixwellMailbox001",
+  "name": "Mailbox intake",
+  "nodes": [
+    {
+      "credentials": {
+        "imap": {
+          "id": "fixwellCredImap001",
+          "name": "Fixwell mailbox"
+        }
+      },
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000001",
+      "name": "Mail",
+      "notes": "Unread mail under 2,000,000 bytes, marked read before anything else happens, so a mail is taken at most once. The trigger holds whole mails in memory, up to 20 at once, so the server leaves larger ones out: they stay unread. With \"trackLastMessageId\" false n8n clears the stored message number only when the trigger is activated; while it stays connected, n8n still records and applies it. So a mailbox that is made anew while the connection heals in place can ignore new mail until the trigger is next activated. After a real outage the trigger is activated again and starts clean.",
+      "parameters": {
+        "downloadAttachments": false,
+        "format": "simple",
+        "mailbox": "INBOX",
+        "options": {
+          "customEmailConfig": "[\"UNSEEN\",[\"SMALLER\",2000000]]",
+          "trackLastMessageId": false
+        },
+        "postProcessAction": "read"
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000002",
+      "name": "Small enough?",
+      "notes": "Runs before anything of a mail reaches the task runner. A larger mail, or one that cannot be checked, goes no further.",
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000002-a",
+              "leftValue": "={{ ($json.textPlain?.length ?? 0) + ($json.textHtml?.length ?? 0) <= 200000 }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003",
+      "name": "Keep what the parser needs",
+      "notes": "Only what \"Parse\" reads, each cut to a fixed length. The task runner never sees the rest of a mail.",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-1",
+              "name": "from",
+              "type": "string",
+              "value": "={{ String($json.from ?? '').slice(0, 500) }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-2",
+              "name": "subject",
+              "type": "string",
+              "value": "={{ String($json.subject ?? '').slice(0, 300) }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-3",
+              "name": "text",
+              "type": "string",
+              "value": "={{ String($json.textPlain ?? '').slice(0, 20000) }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-4",
+              "name": "html",
+              "type": "string",
+              "value": "={{ String($json.textPlain ?? '').trim() === '' ? String($json.textHtml ?? '').slice(0, 40000) : '' }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-5",
+              "name": "message_id",
+              "type": "string",
+              "value": "={{ String($json.metadata?.['message-id'] ?? '').slice(0, 300) }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-6",
+              "name": "auto_submitted",
+              "type": "string",
+              "value": "={{ String($json.metadata?.['auto-submitted'] ?? '').slice(0, 100) }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-7",
+              "name": "precedence",
+              "type": "string",
+              "value": "={{ String($json.metadata?.['precedence'] ?? '').slice(0, 100) }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-8",
+              "name": "list_id",
+              "type": "string",
+              "value": "={{ String($json.metadata?.['list-id'] ?? '').slice(0, 100) }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000003-9",
+              "name": "received_at",
+              "type": "number",
+              "value": "={{ Date.now() }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000004",
+      "name": "Parse",
+      "parameters": {
+        "jsCode": "// One item at a time: a mail may hold anything, and one must never affect another of its batch.\n// Every item here was cut to size by the nodes before, and every pattern below is linear, but for\n// EMAIL, which sees 254 characters at most.\nconst crypto = require('crypto');\n\nconst MAX_ADDRESS = 254;\nconst MAX_NAME = 120;\nconst MAX_MESSAGE = 2000;\n// The pattern of the website gate (\"Validate\" in the intake), so that both ways in accept the same\n// addresses. Change both together. It backtracks badly on huge input: the length is checked first.\nconst EMAIL =\n  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;\n// Everything but letters of any script, marks, spaces, apostrophes, hyphens and dots.\nconst NOT_NAME = /[^\\p{L}\\p{M} '\\u2019\\u2010\\u2011.-]/gu;\n// Zero-width and other formatting characters, which would split a word or hide in it.\nconst INVISIBLE = /[\\p{Cf}\\p{Default_Ignorable_Code_Point}]/gu;\nconst AUTOMATIC_PRECEDENCE = ['bulk', 'junk', 'list', 'auto_reply'];\nconst UNSEEN_CHARACTERS = /(?![\\n\\t])[\\p{Cc}\\p{Cs}]/gu;\nconst ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '\"', '&#39;': \"'\", '&apos;': \"'\", '&nbsp;': ' ' };\n\nconst string = (value) => (typeof value === 'string' ? value : '');\nconst clean = (value) => string(value).replace(/\\r\\n?/g, '\\n').replace(UNSEEN_CHARACTERS, '');\nconst oneLine = (value) => clean(value).replace(/\\s+/g, ' ').trim();\nconst cut = (value, length) => [...value].slice(0, length).join('');\n\n// Where the quote opened at `start` is closed, or -1: an unbalanced quote is an ordinary character.\nconst closingQuote = (header, start) => {\n  for (let index = start + 1; index < header.length; index += 1) {\n    if (header[index] === '\\\\') index += 1;\n    else if (header[index] === '\"') return index;\n  }\n  return -1;\n};\n\n// The \"(...)\" comments, which may be nested, that start at `from`: their texts, and whether the\n// first mailbox ends after them.\nconst commentsAt = (header, from) => {\n  const texts = [];\n  let index = from;\n  for (;;) {\n    while (/\\s/.test(string(header[index]))) index += 1;\n    if (header[index] !== '(') break;\n    let depth = 0;\n    let end = index;\n    for (; end < header.length; end += 1) {\n      if (header[end] === '(') depth += 1;\n      else if (header[end] === ')' && (depth -= 1) === 0) break;\n    }\n    if (depth !== 0) break;\n    texts.push(header.slice(index + 1, end));\n    index = end + 1;\n  }\n  return { texts, ends: /^(?:$|[,;])/.test(header.slice(index)) };\n};\n\n// The first address of a From header, with what stands before it. The names arrive decoded, so\n// they can hold \"<...>\" themselves: an angle group is the address only if it holds no \"<\" and the\n// first mailbox ends with it, or with comments behind it. A comment is the name where nothing else\n// is. A comma outside quotes ends a bare address once there is an \"@\" before it.\nconst sender = (header) => {\n  // A bare address with comments first: they may hold anything.\n  const bare = /^([^\\s()<>,;\"@]+@[^\\s()<>,;\"]+)\\s*(?=\\()/.exec(header);\n  if (bare) {\n    const { texts, ends } = commentsAt(header, bare[0].length);\n    if (ends) return { name: texts.join(' '), address: bare[1] };\n  }\n  for (let index = 0; index < header.length; index += 1) {\n    const character = header[index];\n    if (character === '\"') {\n      const end = closingQuote(header, index);\n      if (end >= 0) index = end;\n    } else if (character === '<') {\n      const end = header.indexOf('>', index + 1);\n      if (end < 0) continue;\n      const inner = header.slice(index + 1, end);\n      if (inner.includes('<')) continue;\n      const { texts, ends } = commentsAt(header, end + 1);\n      if (ends) {\n        const before = header.slice(0, index).trim();\n        return { name: before || texts.join(' '), address: inner.trim() };\n      }\n    } else if ((character === ',' || character === ';') && header.slice(0, index).includes('@')) {\n      return { name: '', address: header.slice(0, index).trim() };\n    }\n  }\n  return { name: '', address: header.trim() };\n};\n\n// The pipeline redacts the words of the name from the text before the model sees it, so as much of\n// the name as can be read is kept: a signature holds those words.\nconst nameOf = (display, address) => {\n  let name = display.replace(INVISIBLE, '').trim();\n  if (name.length > 1 && name.startsWith(\"'\") && name.endsWith(\"'\")) name = name.slice(1, -1);\n  let usable = '';\n  if (!name.includes('@')) {\n    // Remarks in brackets, the innermost first.\n    let before;\n    do {\n      before = name;\n      name = name.replace(/\\([^()]*\\)|\\[[^[\\]]*\\]/g, ' ');\n    } while (name !== before);\n    const parts = name\n      .split(',')\n      // A word without a letter, such as a dash or what is left of a number, is no part of a name.\n      .map((part) =>\n        part\n          .replace(NOT_NAME, ' ')\n          .split(/\\s+/)\n          .filter((word) => /\\p{L}/u.test(word))\n          .join(' '),\n      )\n      .filter((part) => part !== '');\n    // \"Last, First\", perhaps with more behind it.\n    if (parts.length > 1) parts.splice(0, 2, parts[1], parts[0]);\n    usable = cut(parts.join(' '), MAX_NAME).trim();\n  }\n  return usable || cut(address.slice(0, address.lastIndexOf('@')), MAX_NAME);\n};\n\nconst isAutomatic = (mail, address) => {\n  const submitted = oneLine(mail.auto_submitted).toLowerCase();\n  const local = address.slice(0, address.lastIndexOf('@')).toLowerCase();\n  return (\n    (submitted !== '' && submitted !== 'no') ||\n    AUTOMATIC_PRECEDENCE.includes(oneLine(mail.precedence).toLowerCase()) ||\n    oneLine(mail.list_id) !== '' ||\n    local === 'mailer-daemon' ||\n    local === 'postmaster' ||\n    local.startsWith('no-reply') ||\n    local.startsWith('noreply')\n  );\n};\n\n// What a reader of the HTML would see, roughly: enough to classify a household problem.\nconst fromHtml = (html) =>\n  html\n    // Comments, scripts and styles with their content, to the end when they are never closed.\n    .replace(/<!--[\\s\\S]*?(?:-->|$)|<(script|style)\\b[\\s\\S]*?(?:<\\/\\1\\s*>|$)/gi, ' ')\n    // A tag that the size cut left open.\n    .replace(/<[A-Za-z!\\/][^<>]*$/, '')\n    .replace(/<\\/?(?:br|p|div|li|tr|h[1-6]|table|ul|ol|blockquote)\\b[^<>]*>/gi, '\\n')\n    .replace(/<\\/?[A-Za-z!][^<>]*>/g, '')\n    // In one pass, so that \"&amp;lt;\" stays the text \"&lt;\".\n    .replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39);/g, (entity) => ENTITIES[entity]);\n\nconst textOf = (mail) => {\n  const plain = clean(mail.text);\n  const text = plain.trim() === '' ? clean(fromHtml(string(mail.html))) : plain;\n  return text\n    .split('\\n')\n    .map((line) => line.replace(/\\s+/g, ' ').trim())\n    .filter((line) => !line.startsWith('>'))\n    .join('\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n};\n\n// A UUID made from what identifies the mail, so that the same mail gets the same id again.\nconst eventId = (identity) => {\n  const hex = crypto.createHash('sha256').update(identity).digest('hex');\n  const variant = ((parseInt(hex[16], 16) & 3) | 8).toString(16);\n  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;\n};\n\nconst parse = (mail) => {\n  // Not \"oneLine\": it would turn a zero-width character into a space that splits a name.\n  const { name: display, address } = sender(clean(mail.from).replace(/[\\t\\n]+/g, ' ').trim());\n  if (address.length > MAX_ADDRESS || !EMAIL.test(address)) {\n    return { skip: true, reason: 'no_sender' };\n  }\n  if (isAutomatic(mail, address)) return { skip: true, reason: 'automatic' };\n  const text = textOf(mail);\n  if (text === '') return { skip: true, reason: 'empty' };\n\n  const subject = oneLine(mail.subject);\n  const received = Number.isFinite(mail.received_at) ? mail.received_at : Date.now();\n  const messageId = oneLine(mail.message_id);\n  return {\n    skip: false,\n    started_at: received,\n    event: {\n      id: eventId(messageId || `${address}|${subject}|${text}`),\n      type: 'inquiry.email',\n      version: 1,\n      occurred_at: new Date(received).toISOString(),\n      source: 'email',\n      data: {\n        name: nameOf(display, address),\n        email: address,\n        phone: null,\n        message: cut(`Subject: ${subject}\\n\\n${text}`, MAX_MESSAGE),\n        subject,\n      },\n    },\n  };\n};\n\nreturn $input.all().map((item, index) => {\n  let json;\n  try {\n    json = parse(item.json);\n  } catch {\n    json = { skip: true, reason: 'unreadable' };\n  }\n  return { json, pairedItem: { item: index } };\n});"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000005",
+      "name": "Inquiry?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000005-a",
+              "leftValue": "={{ $json.skip === false }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        880,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000006",
+      "name": "Record event id",
+      "notes": "Records the mail unless it is already known or 20 mails were accepted in the last hour. Each mail by its own statement, so that the next one counts it. A failed statement fails the execution, once the others are handed over.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5,
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.event.id, 20] }}"
+        },
+        "query": "WITH recent AS (SELECT count(*) AS n FROM processed_events WHERE channel = 'email' AND first_seen_at > now() - interval '1 hour'), ins AS (INSERT INTO processed_events (event_id, channel) SELECT $1, 'email' FROM recent WHERE recent.n < $2 ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted, (SELECT n FROM recent) AS recent",
+        "resource": "database"
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000007",
+      "name": "Accepted?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000007-a",
+              "leftValue": "={{ $json.inserted === true }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000008",
+      "name": "Hand over",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000008-1",
+              "name": "event",
+              "type": "object",
+              "value": "={{ $('Inquiry?').item.json.event }}"
+            },
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000008-2",
+              "name": "started_at",
+              "type": "number",
+              "value": "={{ $('Inquiry?').item.json.started_at }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "position": [
+        1540,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000009",
+      "name": "Run the pipeline",
+      "notes": "One call for each mail, as the pipeline reads one item a call. Not waited for: a slow or failing mail does not hold the others, and the pipeline announces its own failures. n8n refuses a call from any workflow id the pipeline does not list.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        },
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "fixwellIntake0001"
+        }
+      },
+      "position": [
+        1760,
+        0
+      ],
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000011",
+      "name": "Known or over the cap?",
+      "notes": "A plain \"not inserted\" ends here: a mail taken before, or one over the cap. Anything without a true or false means the statement never answered, as when the database node fails as a whole and hands its input on.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b7e4c1d9-3a52-4e8b-9f61-000000000011-a",
+              "leftValue": "={{ $json.inserted === false }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1540,
+        110
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000010",
+      "name": "Stop: mail not processed",
+      "notes": "The mails that end here are marked read and will not come again: the failed execution is what announces them, once for a batch.",
+      "parameters": {
+        "errorMessage": "mail could not be recorded or handed over"
+      },
+      "position": [
+        1980,
+        220
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1
+    }
+  ],
+  "connections": {
+    "Accepted?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Hand over",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Known or over the cap?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Hand over": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Run the pipeline",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Inquiry?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Record event id",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Keep what the parser needs": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Parse",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Known or over the cap?": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Stop: mail not processed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mail": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Small enough?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Parse": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Inquiry?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Record event id": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Accepted?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Stop: mail not processed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Run the pipeline": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Stop: mail not processed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Small enough?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Keep what the parser needs",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "errorWorkflow": "fixwellErrors0001",
+    "executionOrder": "v1",
+    "executionTimeout": 300,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  }
+}

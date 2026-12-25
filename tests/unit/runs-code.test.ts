@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 interface Check {
-  route: 'intake' | 'failures' | 'invalid' | 'unknown';
+  route: 'intake' | 'email' | 'report' | 'failures' | 'invalid' | 'unknown';
   skill?: string;
 }
 
@@ -49,6 +49,10 @@ function runsOf(skill: string, rows: object[]): Run[] {
 
 const INTAKE_SKILLS = ['n8n-ai-inquiry-triage', 'hubspot-crm-integration', 'slack-integration'];
 const ERRORS = 'workflow-error-handling';
+const EMAIL = 'inbound-email-imap';
+const REPORT = 'google-workspace-apis';
+// Every skill that shows runs of the intake.
+const RUN_SKILLS = [...INTAKE_SKILLS, EMAIL];
 const AT = '2026-12-24T10:00:00.000Z';
 
 const intakeRow = {
@@ -77,8 +81,16 @@ describe('which requests are served', () => {
     expect(checkSkill({ skill })).toEqual({ route: 'intake', skill });
   });
 
+  it('reads the email runs for the inbound email skill', () => {
+    expect(checkSkill({ skill: EMAIL })).toEqual({ route: 'email', skill: EMAIL });
+  });
+
   it('reads the failures for the error handling skill', () => {
     expect(checkSkill({ skill: ERRORS })).toEqual({ route: 'failures', skill: ERRORS });
+  });
+
+  it('reads the daily reports for the Google Workspace skill', () => {
+    expect(checkSkill({ skill: REPORT })).toEqual({ route: 'report', skill: REPORT });
   });
 
   it('ignores other parameters', () => {
@@ -126,6 +138,24 @@ describe('what a run says', () => {
   });
 
   it.each([
+    [{}, 'classified plumbing, soon (model); contact ok, deal ok; alert posted'],
+    [
+      { classification_source: 'fallback', contact_ok: false, deal_ok: null, slack_ok: null },
+      'classified plumbing, soon (fallback); contact failed, deal skipped; alert failed',
+    ],
+  ])('for an email (%o)', (change, output) => {
+    expect(runsOf(EMAIL, [{ ...intakeRow, ...change }])).toEqual([
+      { ...common, input: 'email inquiry from Dana R. (d***@example.com)', output },
+    ]);
+  });
+
+  it('withholds the domain of an email sender', () => {
+    const [run] = runsOf(EMAIL, [{ ...intakeRow, masked_email: 'd***@example.org' }]);
+
+    expect(run?.input).toBe('email inquiry from Dana R. (d***@***)');
+  });
+
+  it.each([
     [{ contact_ok: false, deal_ok: null }, 'contact failed, deal skipped'],
     [{ contact_ok: null, deal_ok: false }, 'contact failed, deal failed'],
   ])('about a CRM step that did not succeed (%o)', (change, output) => {
@@ -153,6 +183,68 @@ describe('what a run says', () => {
   });
 });
 
+const reportRow = {
+  at: AT,
+  day: '2026-12-24',
+  result: 'ok',
+  failed_step: '',
+  inquiries: 7,
+  duration_ms: 940,
+};
+
+describe('a daily report', () => {
+  const run = (change: object): Run | undefined => runsOf(REPORT, [{ ...reportRow, ...change }])[0];
+
+  it('that was appended to the sheet', () => {
+    expect(run({})).toEqual({
+      at: AT,
+      input: 'report for 2026-12-24: 7 inquiries',
+      output: 'row appended to the sheet',
+      duration_ms: 940,
+      result: 'ok',
+    });
+  });
+
+  it('of a day without inquiries', () => {
+    expect(run({ inquiries: 0 })?.input).toBe('report for 2026-12-24: 0 inquiries');
+  });
+
+  it.each(['token', 'append', 'database'])('that failed at %s', (failed_step) => {
+    expect(run({ result: 'error', failed_step, inquiries: null })).toMatchObject({
+      input: 'report for 2026-12-24',
+      output: `failed at ${failed_step}`,
+      result: 'error',
+    });
+  });
+
+  it.each(['', 'slack', 'token for dana@example.com'])(
+    'that names no known step: %j',
+    (failed_step) => {
+      expect(run({ result: 'error', failed_step })?.output).toBe('failed');
+    },
+  );
+
+  it('says something of every demo day, also of the one without a count', () => {
+    const path = resolve(import.meta.dirname, '../../db/fixtures/daily_reports.json');
+    const demo = (JSON.parse(readFileSync(path, 'utf8')) as object[]).map((row) => ({
+      ...reportRow,
+      ...row,
+    }));
+
+    const inputs = runsOf(REPORT, demo).map(({ input }) => input);
+
+    expect(inputs).toContain('report for 2026-12-24');
+    for (const input of inputs) expect(input).toMatch(/^report for [\d-]+(: \d+ inquiries)?$/);
+  });
+
+  it('takes nothing else from a row', () => {
+    const [found] = runsOf(REPORT, [{ ...reportRow, sheet_id: 'secret-sheet' }]);
+
+    expect(Object.keys(found ?? {})).toEqual(['at', 'input', 'output', 'duration_ms', 'result']);
+    expect(JSON.stringify(found)).not.toContain('secret');
+  });
+});
+
 describe('the stored failure message', () => {
   const outputOf = (message: string): string | undefined =>
     runsOf(ERRORS, [{ ...failureRow, message }])[0]?.output;
@@ -164,7 +256,16 @@ describe('the stored failure message', () => {
     expect(outputOf(message)).toBe(message);
   });
 
+  it.each(['token', 'append', 'database'])("is shown when it is the report's own: %s", (step) => {
+    expect(outputOf(`nightly report failed: ${step}`)).toBe(`nightly report failed: ${step}`);
+  });
+
   it.each([
+    'nightly report failed: token for dana@example.com',
+    'nightly report failed: append\nDana',
+    'nightly report failed: databases',
+    'Dana: nightly report failed: token',
+    'nightly report failed: slack',
     'duplicate key value violates unique constraint (email)=(dana@example.com)',
     'intake completed with failures: ',
     'intake completed with failures: ops_app for Dana Reyes',
@@ -193,6 +294,7 @@ describe('a row that does not look masked', () => {
         'plumbing inquiry from Dana R. (d***@example.com)',
       ]);
     }
+    expect(runsOf(EMAIL, [{ ...intakeRow, ...change }, intakeRow])).toHaveLength(1);
   });
 
   it.each([
@@ -304,7 +406,7 @@ describe('the response', () => {
     expect(runsOf('slack-integration', rows).map((run) => run.duration_ms)).toEqual([3, 1, 2]);
   });
 
-  it.each([...INTAKE_SKILLS, ERRORS])('takes nothing else from a row for %s', (skill) => {
+  it.each([...RUN_SKILLS, ERRORS])('takes nothing else from a row for %s', (skill) => {
     const extra = {
       id: 'secret-id',
       event_ref: 'secret-ref',
@@ -336,11 +438,33 @@ describe('the statements', () => {
   ).flatMap(({ parameters }) => (parameters.query === undefined ? [] : [parameters]));
 
   it('are fixed text that takes nothing from the request', () => {
-    expect(queries).toHaveLength(2);
+    expect(queries).toHaveLength(4);
     for (const { query, options } of queries) {
       expect(query).not.toMatch(/^=|\{\{|\$\d/);
       expect(options).not.toHaveProperty('queryReplacement');
-      expect(query).toMatch(/^SELECT .* ORDER BY at DESC, id DESC LIMIT 50\) AS latest$/);
+      expect(query).toMatch(/^SELECT .* ORDER BY at DESC, (id|day) DESC LIMIT 50\) AS latest$/);
     }
+  });
+
+  it('differ for email runs in the channel alone', () => {
+    const queryOf = (name: string): string =>
+      (nodes.find((node) => node.name === name)?.parameters as { query?: string }).query ?? '';
+
+    expect(queryOf('Read email runs')).toBe(
+      queryOf('Read intake runs').replace(
+        'FROM intake_runs ORDER BY',
+        "FROM intake_runs WHERE channel = 'email' ORDER BY",
+      ),
+    );
+  });
+});
+
+describe('the statement of the daily reports', () => {
+  it('leaves out the days that are still being reported', () => {
+    const query = (
+      nodes.find((node) => node.name === 'Read reports')?.parameters as { query?: string }
+    ).query;
+
+    expect(query).toContain("WHERE result IN ('ok', 'error') ORDER BY at DESC");
   });
 });

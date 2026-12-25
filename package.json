@@ -17,6 +17,7 @@
     "workflows:import": "sh scripts/import-workflows.sh",
     "workflows:export": "node scripts/export-workflows.ts",
     "credentials:import": "sh scripts/import-credentials.sh",
+    "dns:check": "node scripts/check-mail-dns.ts",
     "owner:hash": "node scripts/hash-owner-password.ts",
     "db:migrate": "sh scripts/migrate.sh",
     "data:reset": "sh scripts/reset-data.sh",

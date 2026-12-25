@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { beforeAll, beforeEach, describe, expect, inject, it, vi } from 'vitest';
 
 import {
+  clearFormEvents,
   emptyRunLog,
   executionCount,
   insertFailure,
@@ -49,7 +50,10 @@ const TRIAGE = 'n8n-ai-inquiry-triage';
 const HUBSPOT = 'hubspot-crm-integration';
 const SLACK = 'slack-integration';
 const ERRORS = 'workflow-error-handling';
-const SKILLS = [TRIAGE, HUBSPOT, SLACK, ERRORS];
+const EMAIL = 'inbound-email-imap';
+const REPORT = 'google-workspace-apis';
+// The skills of the two run log tables.
+const SKILLS = [TRIAGE, HUBSPOT, SLACK, ERRORS, EMAIL];
 
 const validate = validator(new URL('../../contracts/runs.schema.json', import.meta.url).pathname);
 
@@ -79,6 +83,9 @@ async function resetData(): Promise<void> {
   succeeded(await runScript(inject('stack').env, 'scripts/reset-data.sh'));
 }
 
+// Inquiries that earlier files sent within the hour would count towards the hourly cap.
+beforeAll(() => clearFormEvents());
+
 // n8n starts serving a published workflow some seconds later: until then the answer is 404.
 beforeAll(async () => {
   const deadline = Date.now() + WEBHOOK_TIMEOUT_MS;
@@ -103,8 +110,48 @@ describe('the demo rows', () => {
   ])('are served for %s in its own words', async (skill, input, output) => {
     const runs = await runsOf(skill);
 
-    expect(runs).toHaveLength(skill === ERRORS ? 2 : 6);
+    // Both channels for the three skills of the pipeline.
+    expect(runs).toHaveLength(skill === ERRORS ? 2 : 8);
     expect(runs.find((run) => run.input === input)?.output).toBe(output);
+  });
+
+  it('show the two that came in as email on their own, masked', async () => {
+    expect(
+      (await runsOf(EMAIL)).map(({ input, output, duration_ms, result }) => [
+        input,
+        output,
+        duration_ms,
+        result,
+      ]),
+    ).toEqual([
+      [
+        'email inquiry from Hana S. (h***@example.com)',
+        'classified plumbing, soon (model); contact ok, deal ok; alert posted',
+        1980,
+        'ok',
+      ],
+      [
+        'email inquiry from Felix D. (f***@example.com)',
+        'classified other, routine (fallback); contact ok, deal ok; alert posted',
+        6210,
+        'ok',
+      ],
+    ]);
+  });
+
+  it('show the daily reports, also the one that failed and has no count', async () => {
+    const runs = await runsOf(REPORT);
+    // Each demo day is the UTC day of its time.
+    const day = (index: number): string => runs[index]?.at.slice(0, 10) ?? '';
+
+    expect(
+      runs.map(({ input, output, duration_ms, result }) => [input, output, duration_ms, result]),
+    ).toEqual([
+      [`report for ${day(0)}: 11 inquiries`, 'row appended to the sheet', 1240, 'ok'],
+      [`report for ${day(1)}: 8 inquiries`, 'row appended to the sheet', 1105, 'ok'],
+      [`report for ${day(2)}`, 'failed at append', 10480, 'error'],
+      [`report for ${day(3)}: 14 inquiries`, 'row appended to the sheet', 1372, 'ok'],
+    ]);
   });
 
   it('keep their duration and result', async () => {
@@ -177,29 +224,41 @@ describe('runs sent through the inquiry webhook', () => {
     });
   });
 
-  it.each(SKILLS)('carry no clear value of the events for %s', async (skill) => {
-    const { text } = await fromHub(`?skill=${skill}`);
-    // Without the run in the answer there would be nothing to find.
-    if (skill !== ERRORS) expect(text).toContain(INPUT);
+  it('do not appear among the email runs', async () => {
+    const inputs = (await runsOf(EMAIL)).map(({ input }) => input);
 
-    const clear = [
-      data.name,
-      'Quillfeather',
-      data.email,
-      data.phone,
-      '555 0142',
-      data.postcode,
-      ...data.message.split(/\W+/).filter((word) => word.length > 3),
-      ...ids,
-      ...ids.map((id) => id.slice(0, 8)),
-    ];
-    for (const value of clear) expect(text.toLowerCase()).not.toContain(value.toLowerCase());
-    // A small number: looked for as a whole word, outside the times and durations.
-    expect(executionId).toMatch(/^\d+$/);
-    for (const { input, output } of await runsOf(skill)) {
-      expect(`${input} ${output}`).not.toMatch(new RegExp(`\\b${executionId}\\b`));
-    }
+    // By the masked name: the email skill words every row as an email.
+    expect(inputs.filter((input) => input.includes('Dana Q.'))).toEqual([]);
+    expect(inputs).toHaveLength(2);
   });
+
+  // Not for the email skill: none of these events is in its answer.
+  it.each([TRIAGE, HUBSPOT, SLACK, ERRORS])(
+    'carry no clear value of the events for %s',
+    async (skill) => {
+      const { text } = await fromHub(`?skill=${skill}`);
+      // Without the run in the answer there would be nothing to find.
+      if (skill !== ERRORS) expect(text).toContain(INPUT);
+
+      const clear = [
+        data.name,
+        'Quillfeather',
+        data.email,
+        data.phone,
+        '555 0142',
+        data.postcode,
+        ...data.message.split(/\W+/).filter((word) => word.length > 3),
+        ...ids,
+        ...ids.map((id) => id.slice(0, 8)),
+      ];
+      for (const value of clear) expect(text.toLowerCase()).not.toContain(value.toLowerCase());
+      // A small number: looked for as a whole word, outside the times and durations.
+      expect(executionId).toMatch(/^\d+$/);
+      for (const { input, output } of await runsOf(skill)) {
+        expect(`${input} ${output}`).not.toMatch(new RegExp(`\\b${executionId}\\b`));
+      }
+    },
+  );
 
   it('withhold a domain that is not the one of the demo data', async () => {
     await send(randomUUID(), { ...data, email: 'dana.quillfeather@example.org' });
@@ -247,13 +306,19 @@ describe('rows put into the tables directly', () => {
       { masked_email: 'dana@example.com' },
       { masked_name: 'Dana 5550142' },
       { masked_name: 'Kept K.' },
+      { masked_name: 'Dana 5550142', channel: 'email' },
+      { masked_name: 'Mail M.', channel: 'email' },
     );
 
     for (const skill of [TRIAGE, HUBSPOT, SLACK]) {
-      expect((await runsOf(skill)).map(({ input }) => input)).toEqual([
+      expect((await runsOf(skill)).map(({ input }) => input).sort()).toEqual([
         'plumbing inquiry from Kept K. (t***@example.com)',
+        'plumbing inquiry from Mail M. (t***@example.com)',
       ]);
     }
+    expect((await runsOf(EMAIL)).map(({ input }) => input)).toEqual([
+      'email inquiry from Mail M. (t***@example.com)',
+    ]);
   });
 
   it('are served up to the newest 50', async () => {
@@ -274,6 +339,24 @@ describe('rows put into the tables directly', () => {
     );
   });
 
+  it('of email are served up to the newest 50, however many of the form are newer', async () => {
+    await emptyRunLog();
+    const start = Date.parse('2026-01-01T00:00:00Z');
+    await insertIntakeRuns(
+      ...Array.from({ length: 120 }, (_, minute) => ({
+        at: new Date(start + minute * 60_000).toISOString(),
+        duration_ms: minute,
+        channel: minute < 60 ? 'email' : 'form',
+      })),
+    );
+
+    const runs = await runsOf(EMAIL);
+
+    expect(runs.map(({ duration_ms }) => duration_ms)).toEqual(
+      Array.from({ length: 50 }, (_, index) => 59 - index),
+    );
+  });
+
   it('give their time in UTC whatever offset they were written with', async () => {
     await emptyRunLog();
     await insertIntakeRuns({ at: '2026-03-01T01:30:00.250+05:30' });
@@ -283,12 +366,12 @@ describe('rows put into the tables directly', () => {
 
   // The sessions of n8n are in UTC, where a statement without the conversion would pass the test
   // above. So the committed statements are also run in a session that is not.
-  it.each(['Read intake runs', 'Read failures'])(
+  it.each(['Read intake runs', 'Read email runs', 'Read failures'])(
     'give it in UTC in a session of another zone: %s',
     async (name) => {
       await emptyRunLog();
       const at = '2026-03-01T01:30:00.250+05:30';
-      await insertIntakeRuns({ at });
+      await insertIntakeRuns({ at, channel: 'email' });
       await insertFailure({
         at,
         workflow_name: 'Inquiry intake',
@@ -429,10 +512,21 @@ describe('when the database cannot be read', () => {
   it('says so, for the skills of that table only', async () => {
     await renameTable('intake_runs', 'intake_runs_away');
     try {
-      for (const skill of [TRIAGE, HUBSPOT, SLACK]) await expectUnavailable(skill);
+      for (const skill of [TRIAGE, HUBSPOT, SLACK, EMAIL]) await expectUnavailable(skill);
       await runsOf(ERRORS);
     } finally {
       await renameTable('intake_runs_away', 'intake_runs');
+    }
+  });
+
+  it('says so for the daily reports alone', async () => {
+    await renameTable('daily_reports', 'daily_reports_away');
+    try {
+      await expectUnavailable(REPORT);
+      await runsOf(ERRORS);
+      await runsOf(TRIAGE);
+    } finally {
+      await renameTable('daily_reports_away', 'daily_reports');
     }
   });
 
@@ -443,7 +537,9 @@ describe('when the database cannot be read', () => {
       try {
         await deleteCredential('fixwellCredAppDb01');
         await expectUnavailable(TRIAGE);
+        await expectUnavailable(EMAIL);
         await expectUnavailable(ERRORS);
+        await expectUnavailable(REPORT);
       } finally {
         succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));
       }
@@ -522,7 +618,7 @@ describe('a GET that carries a body', () => {
 
 describe('its own executions', () => {
   it('are not stored', async () => {
-    for (const skill of SKILLS) await runsOf(skill);
+    for (const skill of [...SKILLS, REPORT]) await runsOf(skill);
     await fromHub('');
     await fromHub('?skill=nope');
     await waitForIdle(RUNS_WORKFLOW_ID);

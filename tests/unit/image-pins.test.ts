@@ -43,6 +43,11 @@ describe('image pins', () => {
     expect(tag(runners)).toBe(tag(n8n));
   });
 
+  it('runs the mail server locally only: the deployment never ships it', () => {
+    expect(pins(local, 'greenmail/standalone')).toHaveLength(1);
+    expect(pins([...deploy, ...dockerfile], 'greenmail/standalone')).toEqual([]);
+  });
+
   it('pins every image by digest, except the one built here', () => {
     expect(deploy).toContain(OWN_IMAGE);
     const external = [...local, ...deploy, ...dockerfile].filter((image) => image !== OWN_IMAGE);

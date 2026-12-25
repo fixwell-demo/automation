@@ -3,9 +3,10 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { beforeEach, describe, expect, inject, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 
 import {
+  clearFormEvents,
   executionCount,
   renameTable,
   workflowFailures,
@@ -131,6 +132,8 @@ function alertFor(row: Omit<WorkflowFailure, 'id' | 'at'>): object {
   };
 }
 
+// Inquiries that earlier files sent within the hour would count towards the hourly cap.
+beforeAll(() => clearFormEvents());
 beforeEach(resetMock);
 
 describe('a failed execution', () => {

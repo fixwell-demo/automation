@@ -26,7 +26,16 @@ case "$1" in
       exit 1
     fi
     ;;
-  list:workflow) printf '%s\\n' "$STUB_ACTIVE" ;;
+  unpublish:workflow)
+    if [ "\${2#--id=}" = "$STUB_UNPUBLISH_FAIL_ID" ]; then
+      echo 'stub: unpublish refused'
+      exit 1
+    fi
+    ;;
+  list:workflow)
+    printf '%s\\n' "$STUB_ACTIVE"
+    exit "$STUB_LIST_EXIT"
+    ;;
   *)
     echo "stub: unexpected n8n command: $*" >&2
     exit 64
@@ -44,10 +53,23 @@ case "$1" in
     [ "$STUB_MIGRATE_EXIT" = 0 ] || echo 'stub: cannot migrate' >&2
     exit "$STUB_MIGRATE_EXIT"
     ;;
+  */settings.cjs)
+    printf 'settings\\n' >>"$STUB_LOG"
+    [ "$STUB_SETTINGS_EXIT" = 0 ] || echo 'stub: cannot write settings' >&2
+    exit "$STUB_SETTINGS_EXIT"
+    ;;
 esac
 case "$2" in
   --list) echo 'stubCredential01 (stub)' ;;
   --mask) cat ;;
+  --configured)
+    if [ "$3" = mailbox ]; then
+      echo "$STUB_HAS_MAILBOX"
+      exit "$STUB_HAS_MAILBOX_EXIT"
+    fi
+    echo "$STUB_HAS_GOOGLE"
+    exit "$STUB_HAS_GOOGLE_EXIT"
+    ;;
   *) echo '[]' ;;
 esac
 `;
@@ -58,6 +80,8 @@ printf 'server %s\\n' "$#" >>"$STUB_LOG"
 
 const FIRST = 'firstWorkflow001';
 const SECOND = 'secondWorkflow02';
+const MAILBOX = 'fixwellMailbox001';
+const REPORT = 'fixwellReport0001';
 
 const REQUIRED = [
   'DB_POSTGRESDB_PASSWORD',
@@ -101,6 +125,13 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
         STUB_IMPORT_OUTPUT: 'stub: imported',
         STUB_IMPORT_EXIT: '0',
         STUB_PUBLISH_FAIL_ID: '',
+        STUB_UNPUBLISH_FAIL_ID: '',
+        STUB_LIST_EXIT: '0',
+        STUB_HAS_MAILBOX: 'yes',
+        STUB_HAS_MAILBOX_EXIT: '0',
+        STUB_HAS_GOOGLE: 'yes',
+        STUB_HAS_GOOGLE_EXIT: '0',
+        STUB_SETTINGS_EXIT: '0',
         STUB_ACTIVE: `Acquiring database migration lock...\n${FIRST}\n${SECOND}`,
         ...stub,
       },
@@ -155,8 +186,10 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     // The server gets no arguments: the base entrypoint then starts n8n.
     expect(calls()).toEqual([
       'migrate',
+      'settings',
       IMPORT_CREDENTIALS,
       importCall(),
+      LIST_ACTIVE,
       publish(FIRST),
       publish(SECOND),
       LIST_ACTIVE,
@@ -189,6 +222,15 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(calls()).toEqual(['migrate']);
   });
 
+  it('imports nothing and starts no server when the settings cannot be written', async () => {
+    const result = await start({ STUB_SETTINGS_EXIT: '1' });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('stub: cannot write settings');
+    expect(result.stderr).toContain('writing the settings failed');
+    expect(calls()).toEqual(['migrate', 'settings']);
+  });
+
   // Without it n8n cannot encrypt on a database that no server has started on.
   it('turns key rotation off for the credentials import and for nothing else', async () => {
     await start();
@@ -205,7 +247,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('stub: no database');
     expect(result.stderr).toContain('importing the credentials failed');
-    expect(calls()).toEqual(['migrate', IMPORT_CREDENTIALS]);
+    expect(calls()).toEqual(['migrate', 'settings', IMPORT_CREDENTIALS]);
   });
 
   it('never starts the server when the import fails', async () => {
@@ -214,7 +256,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('import failed');
     expect(result.stderr).toContain('stub: cannot parse');
-    expect(calls()).toEqual(['migrate', IMPORT_CREDENTIALS, importCall()]);
+    expect(calls()).toEqual(['migrate', 'settings', IMPORT_CREDENTIALS, importCall()]);
   });
 
   it('names the id that could not be published', async () => {
@@ -224,8 +266,10 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.stderr).toContain(`publishing ${SECOND} failed`);
     expect(calls()).toEqual([
       'migrate',
+      'settings',
       IMPORT_CREDENTIALS,
       importCall(),
+      LIST_ACTIVE,
       publish(FIRST),
       publish(SECOND),
     ]);
@@ -247,6 +291,137 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('nameless.json: expected exactly one top-level "id" line');
     expect(calls()).toEqual([]);
+  });
+
+  describe('with a published workflow that is not among the files', () => {
+    const GONE = 'goneWorkflow0003';
+    const unpublish = `n8n unpublish:workflow --id=${GONE}`;
+    const LINE = `unpublished: ${GONE} (not in the repository)\n`;
+    const listed = `Acquiring database migration lock...\n${FIRST}\n${GONE}\n${SECOND}`;
+
+    it('unpublishes it before publishing, says so, and starts the server', async () => {
+      const result = await start({ STUB_ACTIVE: listed });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `imported stubCredential01 (stub)\n${LINE}published ${FIRST}\npublished ${SECOND}\n`,
+        stderr: '',
+      });
+      expect(calls().slice(3)).toEqual([
+        importCall(),
+        LIST_ACTIVE,
+        unpublish,
+        publish(FIRST),
+        publish(SECOND),
+        LIST_ACTIVE,
+        'server 0',
+      ]);
+    });
+
+    it('never starts the server when it cannot be unpublished', async () => {
+      const result = await start({ STUB_ACTIVE: listed, STUB_UNPUBLISH_FAIL_ID: GONE });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain(`unpublishing ${GONE} failed`);
+      expect(result.stderr).toContain('stub: unpublish refused');
+      expect(calls().slice(3)).toEqual([importCall(), LIST_ACTIVE, unpublish]);
+    });
+
+    it('never starts the server when the active workflows cannot be listed', async () => {
+      const result = await start({ STUB_LIST_EXIT: '1', STUB_ACTIVE: 'stub: no database' });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('listing the active workflows failed');
+      expect(result.stderr).toContain('stub: no database');
+      expect(calls().slice(3)).toEqual([importCall(), LIST_ACTIVE]);
+    });
+  });
+
+  describe('with the mailbox workflow', () => {
+    beforeEach(() => {
+      addWorkflow('third.json', { id: MAILBOX, name: 'Mailbox intake' });
+    });
+
+    it('publishes it when a mailbox is configured', async () => {
+      const result = await start({ STUB_ACTIVE: `${FIRST}\n${SECOND}\n${MAILBOX}` });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe(
+        `imported stubCredential01 (stub)\npublished ${FIRST}\npublished ${SECOND}\npublished ${MAILBOX}\n`,
+      );
+      expect(calls()).toContain(publish(MAILBOX));
+    });
+
+    it('imports but does not publish it without a mailbox, and says so', async () => {
+      const result = await start({ STUB_HAS_MAILBOX: 'no' });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `imported stubCredential01 (stub)\npublished ${FIRST}\npublished ${SECOND}\nnot published: Mailbox intake (no mailbox configured)\n`,
+        stderr: '',
+      });
+      expect(calls()).toEqual([
+        'migrate',
+        'settings',
+        IMPORT_CREDENTIALS,
+        importCall(),
+        LIST_ACTIVE,
+        publish(FIRST),
+        publish(SECOND),
+        LIST_ACTIVE,
+        'server 0',
+      ]);
+    });
+
+    it.each<Record<string, string>>([{ STUB_HAS_MAILBOX: '' }, { STUB_HAS_MAILBOX_EXIT: '1' }])(
+      'changes no workflow when it cannot tell: %o',
+      async (stub) => {
+        const result = await start(stub);
+
+        expect(result.code).not.toBe(0);
+        expect(result.stderr).toContain('could not tell whether a mailbox is configured');
+        expect(calls()).not.toContain(importCall());
+      },
+    );
+  });
+
+  describe('with the nightly report workflow', () => {
+    const LINE = 'not published: Nightly report (no Google sheet configured)';
+
+    beforeEach(() => {
+      addWorkflow('report.json', { id: REPORT, name: 'Nightly report' });
+    });
+
+    it('publishes it when a sheet is configured', async () => {
+      const result = await start({ STUB_ACTIVE: `${FIRST}\n${SECOND}\n${REPORT}` });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`published ${REPORT}\n`);
+      expect(calls()).toContain(publish(REPORT));
+    });
+
+    it('imports but does not publish it without a sheet, and says so', async () => {
+      const result = await start({ STUB_HAS_GOOGLE: 'no' });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `imported stubCredential01 (stub)\npublished ${FIRST}\npublished ${SECOND}\n${LINE}\n`,
+        stderr: '',
+      });
+      expect(calls()).not.toContain(publish(REPORT));
+      expect(calls()).toContain('server 0');
+    });
+
+    it.each<Record<string, string>>([{ STUB_HAS_GOOGLE: '' }, { STUB_HAS_GOOGLE_EXIT: '1' }])(
+      'changes nothing when it cannot tell: %o',
+      async (stub) => {
+        const result = await start(stub);
+
+        expect(result.code).not.toBe(0);
+        expect(result.stderr).toContain('could not tell whether a Google sheet is configured');
+        expect(calls()).toEqual([]);
+      },
+    );
   });
 
   it('refuses to start without workflow files', async () => {

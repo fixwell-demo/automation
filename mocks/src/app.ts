@@ -12,6 +12,7 @@ const RULE_FIELDS = new Set([
   'service',
   'method',
   'path',
+  'bodyContains',
   'status',
   'headers',
   'body',
@@ -35,6 +36,8 @@ export interface RuleInput {
   service: string;
   method?: string;
   path?: string;
+  /** Only a request whose body, as sent, holds this text. */
+  bodyContains?: string;
   status?: number;
   headers?: Record<string, string>;
   body?: unknown;
@@ -47,6 +50,7 @@ interface Rule {
   service: string;
   method: string | undefined;
   path: string | undefined;
+  bodyContains: string | undefined;
   status: number;
   headers: Record<string, string>;
   body: unknown;
@@ -95,7 +99,8 @@ function parseRule(input: unknown): Rule {
   const unknownField = Object.keys(input).find((key) => !RULE_FIELDS.has(key));
   if (unknownField !== undefined) throw new InvalidRule(`unknown field: ${unknownField}`);
 
-  const { service, method, path, status = 200, headers, body, delayMs = 0, times } = input;
+  const { service, method, path, bodyContains } = input;
+  const { status = 200, headers, body, delayMs = 0, times } = input;
   if (typeof service !== 'string' || !SERVICE_PATTERN.test(service)) {
     throw new InvalidRule('service must match ^[a-z][a-z0-9-]*$');
   }
@@ -104,6 +109,9 @@ function parseRule(input: unknown): Rule {
   }
   if (path !== undefined && (typeof path !== 'string' || !path.startsWith('/'))) {
     throw new InvalidRule('path must be a string starting with /');
+  }
+  if (bodyContains !== undefined && (typeof bodyContains !== 'string' || bodyContains === '')) {
+    throw new InvalidRule('bodyContains must be a non-empty string');
   }
   if (!isIntegerBetween(status, 200, 599)) {
     throw new InvalidRule('status must be an integer from 200 to 599');
@@ -120,6 +128,7 @@ function parseRule(input: unknown): Rule {
     service,
     method: method?.toUpperCase(),
     path,
+    bodyContains,
     status,
     headers: parseHeaders(headers),
     body: body === undefined ? { ok: true } : body,
@@ -133,8 +142,9 @@ function parseDefaultRule(input: RuleInput): Rule {
   return parseRule(input);
 }
 
-function matches(rule: Rule, service: string, method: string, path: string): boolean {
+function matches(rule: Rule, service: string, method: string, path: string, sent: string): boolean {
   return (
+    (rule.bodyContains === undefined || sent.includes(rule.bodyContains)) &&
     rule.service === service &&
     (rule.method === undefined || rule.method === method) &&
     (rule.path === undefined || rule.path === path)
@@ -208,9 +218,9 @@ export function createMockApp(
   let requests: RecordedRequest[] = [];
   let rules: Rule[] = []; // newest first
 
-  function takeRule(service: string, method: string, path: string): Rule | undefined {
-    const rule = rules.find((r) => matches(r, service, method, path));
-    if (!rule) return defaults.find((r) => matches(r, service, method, path));
+  function takeRule(service: string, method: string, path: string, sent: string): Rule | undefined {
+    const rule = rules.find((r) => matches(r, service, method, path, sent));
+    if (!rule) return defaults.find((r) => matches(r, service, method, path, sent));
     if (rule.times !== undefined) {
       rule.times -= 1;
       if (rule.times === 0) rules = rules.filter((r) => r !== rule);
@@ -286,7 +296,7 @@ export function createMockApp(
     });
     if (requests.length > maxRequests) requests.shift();
 
-    const rule = takeRule(service, method, rest);
+    const rule = takeRule(service, method, rest, raw);
     if (!rule) {
       send(res, 200, { ok: true });
       return;

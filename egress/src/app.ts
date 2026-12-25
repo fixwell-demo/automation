@@ -15,6 +15,8 @@ import { matchRoute, REAL_BASES } from './routes.ts';
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** How long an over-limit upload may go on after its 413 before the connection is closed. */
+const DISCARD_MS = 500;
 
 const REQUEST_HEADERS = [
   'content-type',
@@ -86,8 +88,10 @@ function readBody(req: IncomingMessage): Promise<Buffer | Answer> {
         chunks.push(chunk);
         return;
       }
+      // With no listener left, the rest flows past without being kept.
       req.off('data', collect);
-      req.pause();
+      req.resume();
+      chunks.length = 0;
       resolve(tooLarge());
     };
     req.on('data', collect);
@@ -98,6 +102,28 @@ function readBody(req: IncomingMessage): Promise<Buffer | Answer> {
     req.on('error', () => {
       resolve(refuse(400, 'bad_request'));
     });
+  });
+}
+
+/**
+ * Closing while the client is still sending resets the connection, and the client loses the answer.
+ * So the answer goes out at once, and the response ends (which closes) when the upload does, or soon.
+ */
+function sendBeforeClosing(
+  req: IncomingMessage,
+  res: ServerResponse,
+  { status, headers, body }: Answer,
+): void {
+  res.writeHead(status, { ...headers, 'content-length': body.length });
+  res.write(body);
+  if (req.readableEnded) {
+    res.end();
+    return;
+  }
+  const timer = setTimeout(() => res.end(), DISCARD_MS);
+  req.once('end', () => res.end());
+  res.once('close', () => {
+    clearTimeout(timer);
   });
 }
 
@@ -144,7 +170,7 @@ function callUpstream(
     outbound.on('error', unreachable);
     outbound.on('response', (response) => {
       const status = response.statusCode ?? 502;
-      // writeHead would throw on these.
+      // Not a final HTTP answer the caller can use (below 100 or above 999 writeHead throws too).
       if (status < 200 || status > 599) {
         unreachable();
         return;
@@ -194,10 +220,13 @@ export function createEgressApp(options: EgressOptions): RequestListener {
     const isLive = route !== null && live.has(route.service);
     // Only names from the route table: the request line can carry a query or a spreadsheet id.
     const name = route === null ? '- -' : `${route.service} ${route.label}`;
-    const reply = (answer: Answer, destination = '-'): void => {
-      send(res, answer);
+    const record = (answer: Answer, destination: string): void => {
       const took = String(Date.now() - started);
       log(`egress ${name} ${destination} ${String(answer.status)} ${took}ms`);
+    };
+    const reply = (answer: Answer, destination = '-'): void => {
+      send(res, answer);
+      record(answer, destination);
     };
 
     // Not logged: the container's health check asks every few seconds.
@@ -220,7 +249,10 @@ export function createEgressApp(options: EgressOptions): RequestListener {
     }
     const body = await readBody(req);
     if (!Buffer.isBuffer(body)) {
-      reply(body);
+      if (body.status === 413) {
+        sendBeforeClosing(req, res, body);
+        record(body, '-');
+      } else reply(body);
       return;
     }
     const prefix = base.pathname.replace(/\/$/, '') + (isLive ? '' : `/${route.service}`);

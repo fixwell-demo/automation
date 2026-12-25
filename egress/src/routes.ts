@@ -29,7 +29,7 @@ const ROUTES: readonly Route[] = [
   {
     service: 'google-sheets',
     label: 'values-append',
-    path: /^\/v4\/spreadsheets\/[A-Za-z0-9_-]{1,100}\/values\/[A-Za-z0-9!%_.'-]{1,100}:append$/,
+    path: /^\/v4\/spreadsheets\/[A-Za-z0-9_-]{1,200}\/values\/[A-Za-z0-9!%_.'()*~-]{1,300}:append$/,
     query: true,
   },
 ];

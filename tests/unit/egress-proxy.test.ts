@@ -98,7 +98,12 @@ async function proxy(options: Partial<EgressOptions> = {}): Promise<number> {
 function send(
   port: number,
   path: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {},
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string | Buffer;
+    agent?: http.Agent;
+  } = {},
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const req = http.request(
@@ -108,7 +113,7 @@ function send(
         path,
         method: options.method ?? 'POST',
         headers: options.headers,
-        agent: false,
+        agent: options.agent ?? false,
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -374,6 +379,21 @@ describe('refusals', () => {
     expect(seen().map((r) => r.body.length)).toEqual([MIB]);
   });
 
+  it('gets the 413 to a client that is still sending a large body', async () => {
+    const { port, seen } = await both();
+    const agent = new http.Agent({ keepAlive: true });
+    const body = Buffer.alloc(8 * MIB, 'a');
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const reply = await send(port, '/slack/api/chat.postMessage', { body, agent });
+
+      expect(reply.status).toBe(413);
+      expect(json(reply.body)).toEqual({ error: 'body_too_large' });
+    }
+    agent.destroy();
+    expect(seen()).toEqual([]);
+  });
+
   it('cuts off an upload that goes on past the limit', { timeout: 3000 }, async () => {
     const { port, seen } = await both();
     const started = Date.now();
@@ -411,6 +431,39 @@ describe('refusals', () => {
     expect(reply.status).toBe(400);
     expect(json(reply.body)).toEqual({ error: 'bad_request' });
     expect(seen()).toEqual([]);
+  });
+});
+
+describe('the sheet range', () => {
+  const append = (id: string, range: string) =>
+    `/google-sheets/v4/spreadsheets/${id}/values/${range}:append`;
+
+  it.each([
+    ['a tab name with a space and brackets', 'i'.repeat(200), 'Report%20(2026)!A%3AK'],
+    ['the other characters encodeURIComponent leaves', 'a', "it's*~!A1"],
+    ['an encoded accented letter', 'a', '%C3%A9!A1'],
+    ['300 characters', 'a', 'r'.repeat(300)],
+  ])('forwards %s', async (_name, id, range) => {
+    const real = await upstream();
+    const port = await proxy({ realBases: basesAt(real.url) });
+
+    const reply = await send(port, append(id, range), { body: '{}' });
+
+    expect(reply.status).toBe(200);
+    expect(real.seen.map((r) => `/google-sheets${r.url}`)).toEqual([append(id, range)]);
+  });
+
+  it.each([
+    ['a 201-character id', 'i'.repeat(201), 'A1'],
+    ['a 301-character range', 'a', 'r'.repeat(301)],
+  ])('refuses %s', async (_name, id, range) => {
+    const real = await upstream();
+    const port = await proxy({ realBases: basesAt(real.url) });
+
+    const reply = await send(port, append(id, range), { body: '{}' });
+
+    expect(reply.status).toBe(404);
+    expect(real.seen).toEqual([]);
   });
 });
 

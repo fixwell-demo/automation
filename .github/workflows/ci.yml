@@ -65,9 +65,15 @@ jobs:
       - run: npm ci
       - run: npm run test:unit
 
+  # One machine and one stack for each group of tests/integration/groups.json.
   integration:
+    name: integration (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [mail, scheduled, intake]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -75,7 +81,12 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm run test:integration
+      - name: Run the integration tests of the group
+        env:
+          GROUP: ${{ matrix.group }}
+        run: >-
+          npx vitest run --project integration
+          $(jq -r --arg g "$GROUP" '.[$g] | join(" ")' tests/integration/groups.json)
 
   audit:
     runs-on: ubuntu-24.04

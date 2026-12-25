@@ -50,6 +50,8 @@ const HUBSPOT = 'hubspot-crm-integration';
 const SLACK = 'slack-integration';
 const ERRORS = 'workflow-error-handling';
 const EMAIL = 'inbound-email-imap';
+const REPORT = 'google-workspace-apis';
+// The skills of the two run log tables.
 const SKILLS = [TRIAGE, HUBSPOT, SLACK, ERRORS, EMAIL];
 
 const validate = validator(new URL('../../contracts/runs.schema.json', import.meta.url).pathname);
@@ -130,6 +132,21 @@ describe('the demo rows', () => {
         6210,
         'ok',
       ],
+    ]);
+  });
+
+  it('show the daily reports, also the one that failed and has no count', async () => {
+    const runs = await runsOf(REPORT);
+    // Each demo day is the UTC day of its time.
+    const day = (index: number): string => runs[index]?.at.slice(0, 10) ?? '';
+
+    expect(
+      runs.map(({ input, output, duration_ms, result }) => [input, output, duration_ms, result]),
+    ).toEqual([
+      [`report for ${day(0)}: 11 inquiries`, 'row appended to the sheet', 1240, 'ok'],
+      [`report for ${day(1)}: 8 inquiries`, 'row appended to the sheet', 1105, 'ok'],
+      [`report for ${day(2)}`, 'failed at append', 10480, 'error'],
+      [`report for ${day(3)}: 14 inquiries`, 'row appended to the sheet', 1372, 'ok'],
     ]);
   });
 
@@ -498,6 +515,17 @@ describe('when the database cannot be read', () => {
     }
   });
 
+  it('says so for the daily reports alone', async () => {
+    await renameTable('daily_reports', 'daily_reports_away');
+    try {
+      await expectUnavailable(REPORT);
+      await runsOf(ERRORS);
+      await runsOf(TRIAGE);
+    } finally {
+      await renameTable('daily_reports_away', 'daily_reports');
+    }
+  });
+
   // The query does not start then, and the node hands its input on instead of failing.
   it(
     'says so when the query cannot start',
@@ -507,6 +535,7 @@ describe('when the database cannot be read', () => {
         await expectUnavailable(TRIAGE);
         await expectUnavailable(EMAIL);
         await expectUnavailable(ERRORS);
+        await expectUnavailable(REPORT);
       } finally {
         succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));
       }
@@ -585,7 +614,7 @@ describe('a GET that carries a body', () => {
 
 describe('its own executions', () => {
   it('are not stored', async () => {
-    for (const skill of SKILLS) await runsOf(skill);
+    for (const skill of [...SKILLS, REPORT]) await runsOf(skill);
     await fromHub('');
     await fromHub('?skill=nope');
     await waitForIdle(RUNS_WORKFLOW_ID);

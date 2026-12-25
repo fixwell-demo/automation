@@ -108,6 +108,19 @@ export async function deleteDailyReport(
   await psql('fixwell_app', `DELETE FROM daily_reports WHERE day = '${checked(day, DAY)}'`);
 }
 
+/** Claims today (UTC) as a run that is still reporting would, so that no other one reports it. */
+export function claimDay(): Promise<void> {
+  return insert('daily_reports', [{ day: new Date().toISOString().slice(0, 10) }]);
+}
+
+/** Takes one setting away, and resolves with what puts it back. */
+export async function removeSetting(key: string): Promise<() => Promise<void>> {
+  const value = (await appSettings())[key];
+  if (value === undefined) throw new Error(`no setting ${key}`);
+  await psql('fixwell_app', `DELETE FROM app_settings WHERE key = ${literal(key)}`);
+  return () => insert('app_settings', [{ key, value }]);
+}
+
 /** The settings written at start, by key. */
 export async function appSettings(): Promise<Record<string, string>> {
   const settings = await rows<{ key: string; value: string }>(
@@ -176,6 +189,27 @@ export async function emptyRunLog(): Promise<void> {
 export async function executionCount(workflowId: string): Promise<number> {
   const id = checked(workflowId, WORKFLOW_ID);
   const query = `SELECT count(*) FROM execution_entity WHERE "workflowId" = '${id}'`;
+  return Number(await psql('postgres', query, 'n8n'));
+}
+
+/**
+ * What n8n's database holds of the executions of a workflow, also of those it has deleted but not
+ * yet pruned: the stored data as one text.
+ */
+export function storedExecutionData(workflowId: string): Promise<string> {
+  const id = checked(workflowId, WORKFLOW_ID);
+  return psql(
+    'postgres',
+    `SELECT coalesce(string_agg(d.data, ' '), '') FROM execution_data d
+     JOIN execution_entity e ON e.id = d."executionId" WHERE e."workflowId" = '${id}'`,
+    'n8n',
+  );
+}
+
+/** How many executions of a workflow have failed, deleted ones included. */
+export async function failedExecutionCount(workflowId: string): Promise<number> {
+  const id = checked(workflowId, WORKFLOW_ID);
+  const query = `SELECT count(*) FROM execution_entity WHERE "workflowId" = '${id}' AND status = 'error'`;
   return Number(await psql('postgres', query, 'n8n'));
 }
 

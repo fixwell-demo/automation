@@ -13,6 +13,9 @@ export const ERROR_WORKFLOW_ID = 'fixwellErrors0001';
 export const RUNS_WORKFLOW_ID = 'fixwellRuns000001';
 export const HEALTH_WORKFLOW_ID = 'fixwellHealth0001';
 export const MAILBOX_WORKFLOW_ID = 'fixwellMailbox001';
+export const REPORT_WORKFLOW_ID = 'fixwellReport0001';
+/** The copy of the nightly report that the tests publish for a while, see report.ts. */
+export const REPORT_TEST_WORKFLOW_ID = 'fixwellReportTest1';
 
 const ACTIVE = ['new', 'running', 'waiting'];
 // Longer than a pipeline whose every external call is retried.

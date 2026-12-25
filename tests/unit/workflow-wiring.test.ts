@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { testCopyOf } from '../helpers/report.ts';
+
 interface Node {
   name: string;
   type: string;
@@ -169,7 +171,7 @@ describe('the entry of the mailbox workflow', () => {
 });
 
 describe('what the error workflow depends on', () => {
-  it.each(['inquiry-intake', 'mailbox-intake', 'runs'])(
+  it.each(['inquiry-intake', 'mailbox-intake', 'nightly-report', 'runs'])(
     'is named as the error workflow of %s',
     (file) => {
       expect(workflow(file).settings.errorWorkflow).toBe('fixwellErrors0001');
@@ -192,13 +194,17 @@ describe('what the error workflow depends on', () => {
 describe('the run log when a Code node fails', () => {
   const runs = workflow('runs');
 
-  it.each(['Check skill', 'Format', 'Read intake runs', 'Read email runs', 'Read failures'])(
-    'answers 503 from "%s"',
-    (name) => {
-      expect(nodeNamed(runs, name)?.onError).toBe('continueErrorOutput');
-      expect(outputs(runs, name)[1]).toEqual(['Respond 503']);
-    },
-  );
+  it.each([
+    'Check skill',
+    'Format',
+    'Read intake runs',
+    'Read email runs',
+    'Read failures',
+    'Read reports',
+  ])('answers 503 from "%s"', (name) => {
+    expect(nodeNamed(runs, name)?.onError).toBe('continueErrorOutput');
+    expect(outputs(runs, name)[1]).toEqual(['Respond 503']);
+  });
 });
 
 describe('the routes of the run log', () => {
@@ -214,6 +220,10 @@ describe('the routes of the run log', () => {
 
   it('reads the email runs for the email route', () => {
     expect(outputs(runs, 'Route')[routes.indexOf('email')]).toEqual(['Read email runs']);
+  });
+
+  it('reads the daily reports for the report route', () => {
+    expect(outputs(runs, 'Route')[routes.indexOf('report')]).toEqual(['Read reports']);
   });
 
   it('answers 503 on the fallback, which follows the last rule', () => {
@@ -465,5 +475,385 @@ describe('the order of publishing', () => {
         `${called} must sort before ${caller}: workflows are published in file-name order, and n8n refuses to publish a workflow whose called workflow is not published yet`,
       ).toBeLessThan(files.indexOf(caller));
     }
+  });
+});
+
+describe('the nightly report', () => {
+  const file = 'nightly-report';
+  const report = (): Workflow => workflow(file);
+  const STOPS = ['Stop: token', 'Stop: append', 'Stop: database'];
+  // The Set nodes that keep fixed fields only, ahead of everything else on a failure path.
+  const REDUCERS = [
+    'Keep token failure',
+    'Keep append failure',
+    'Keep database failure',
+    'Drop the answers',
+  ];
+  const CLAIMED_DAY = "={{ $('Claim the day').first().json.day }}";
+
+  const parametersOf = (name: string): Record<string, unknown> =>
+    nodeNamed(report(), name)?.parameters ?? {};
+
+  /** The value of an expression of the workflow, with what it refers to replaced. */
+  function evaluate(expression: string, scope: Record<string, unknown>): unknown {
+    const body = /^=\{\{([\s\S]*)\}\}$/.exec(expression)?.[1];
+    if (body === undefined) throw new Error(`not one expression: ${expression}`);
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned expression
+    const run = new Function(...Object.keys(scope), `return (${body})`) as (
+      ...values: unknown[]
+    ) => unknown;
+    return run(...Object.values(scope));
+  }
+
+  function condition(name: string, $json: unknown): unknown {
+    const { options, conditions } = nodeNamed(report(), name)?.parameters.conditions as unknown as {
+      options: { typeValidation: string };
+      conditions: Condition[];
+    };
+    expect(options.typeValidation).toBe('strict');
+    expect(conditions).toHaveLength(1);
+    expect(conditions[0]?.operator).toMatchObject({ type: 'boolean', operation: 'true' });
+    return evaluate(conditions[0]?.leftValue ?? '', { $json });
+  }
+
+  it('has no Code node, and nothing disabled', () => {
+    const { nodes } = report();
+
+    expect(nodes.map((node) => node.type)).not.toContain('n8n-nodes-base.code');
+    expect(nodes.filter((node) => node.disabled)).toEqual([]);
+  });
+
+  it('is joined in one chain, with a way out of every step', () => {
+    const wiring = Object.fromEntries(
+      report().nodes.map(({ name }) => [name, outputs(report(), name)]),
+    );
+
+    expect(wiring).toEqual({
+      'Every night': [['Claim the day']],
+      'Claim the day': [['New day?'], ['Stop: database']],
+      'New day?': [['Read figures'], ['Already reported?']],
+      'Already reported?': [[], ['Stop: database']],
+      'Read figures': [['Figures read?'], ['Keep database failure']],
+      'Figures read?': [['Sign assertion'], ['Keep database failure']],
+      'Sign assertion': [['Get access token'], ['Keep token failure']],
+      'Get access token': [['Token received?'], ['Keep token failure']],
+      'Token received?': [['Append row'], ['Keep token failure']],
+      'Append row': [['Row appended?'], ['Keep append failure']],
+      'Row appended?': [['Mark done'], ['Keep append failure']],
+      'Mark done': [[], ['Drop the answers']],
+      'Keep token failure': [['Mark failed: token']],
+      'Keep append failure': [['Mark failed: append']],
+      'Keep database failure': [['Mark failed: database']],
+      'Drop the answers': [['Stop: database']],
+      'Mark failed: token': [['Stop: token']],
+      'Mark failed: append': [['Stop: append']],
+      'Mark failed: database': [['Stop: database']],
+      'Stop: token': [],
+      'Stop: append': [],
+      'Stop: database': [],
+    });
+  });
+
+  it('ends quietly only on a day that is plainly claimed already', () => {
+    expect(condition('New day?', { claimed: true })).toBe(true);
+    for (const item of [{ claimed: false }, { claimed: 'true' }, {}]) {
+      expect(condition('New day?', item)).toBe(false);
+    }
+    expect(condition('Already reported?', { claimed: false })).toBe(true);
+    for (const item of [{ claimed: 'false' }, { success: true }, {}]) {
+      expect(condition('Already reported?', item)).toBe(false);
+    }
+  });
+
+  it('goes on only with the figures and all three settings', () => {
+    const figures = {
+      inquiries: 0,
+      service_account_email: 'reports@example.com',
+      sheet_id: 'sheet',
+      sheet_range: 'Daily!A:K',
+    };
+
+    expect(condition('Figures read?', figures)).toBe(true);
+    for (const key of ['service_account_email', 'sheet_id', 'sheet_range']) {
+      expect(condition('Figures read?', { ...figures, [key]: null })).toBe(false);
+      expect(condition('Figures read?', { ...figures, [key]: '' })).toBe(false);
+    }
+    // The input, passed on by a node that failed as a whole.
+    expect(condition('Figures read?', { claimed: true, day: '2026-01-01' })).toBe(false);
+  });
+
+  it('goes on only with a token, and only with one appended row', () => {
+    const token = { statusCode: 200, body: { access_token: 'mock-access-token' } };
+
+    expect(condition('Token received?', token)).toBe(true);
+    for (const item of [
+      { statusCode: 400, body: token.body },
+      { statusCode: 200, body: {} },
+      { statusCode: 200, body: { access_token: '' } },
+      { statusCode: 200, body: 'mock-access-token' },
+      { statusCode: 200 },
+      {},
+    ]) {
+      expect(condition('Token received?', item)).toBe(false);
+    }
+
+    const appended = { statusCode: 200, body: { updates: { updatedRows: 1 } } };
+    expect(condition('Row appended?', appended)).toBe(true);
+    for (const item of [
+      { statusCode: 403, body: appended.body },
+      { statusCode: 200, body: { updates: { updatedRows: 0 } } },
+      { statusCode: 200, body: { updates: { updatedRows: '1' } } },
+      { statusCode: 200, body: {} },
+      { statusCode: 200 },
+      {},
+    ]) {
+      expect(condition('Row appended?', item)).toBe(false);
+    }
+  });
+
+  it('lets no answer, token or assertion reach a Stop node', () => {
+    const sources = report().nodes.filter(({ type }) =>
+      ['n8n-nodes-base.httpRequest', 'n8n-nodes-base.jwt'].includes(type),
+    );
+    expect(sources).toHaveLength(3);
+
+    const reached = new Set<string>();
+    const queue = sources.map(({ name }) => name);
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      if (reached.has(name)) continue;
+      reached.add(name);
+      if (!REDUCERS.includes(name)) queue.push(...outputs(report(), name).flat());
+    }
+    expect([...reached].filter((name) => STOPS.includes(name))).toEqual([]);
+    // "Keep database failure" follows a database node only.
+    expect([...reached].filter((name) => REDUCERS.includes(name)).sort()).toEqual([
+      'Drop the answers',
+      'Keep append failure',
+      'Keep token failure',
+    ]);
+  });
+
+  it.each<[string, string | undefined]>([
+    ['Keep token failure', 'token'],
+    ['Keep append failure', 'append'],
+    ['Keep database failure', 'database'],
+    ['Drop the answers', undefined],
+  ])('keeps only fixed fields in "%s"', (name, step) => {
+    expect(nodeNamed(report(), name)?.type).toBe('n8n-nodes-base.set');
+    const parameters = parametersOf(name) as {
+      includeOtherFields?: boolean;
+      assignments: { assignments: { name: string; value: string }[] };
+    };
+
+    expect(parameters.includeOtherFields).toBe(false);
+    expect(
+      parameters.assignments.assignments.map(({ name: field, value }) => [field, value]),
+    ).toEqual([['day', CLAIMED_DAY], ...(step === undefined ? [] : [['step', step]])]);
+  });
+
+  it.each(['token', 'append', 'database'])('ends a failure with a fixed message: %s', (step) => {
+    expect(nodeNamed(report(), `Stop: ${step}`)?.type).toBe('n8n-nodes-base.stopAndError');
+    expect(parametersOf(`Stop: ${step}`)).toEqual({
+      errorMessage: `nightly report failed: ${step}`,
+    });
+  });
+
+  it('calls both services with a full answer, two tries and a way out', () => {
+    const requests = report().nodes.filter((node) => node.type === 'n8n-nodes-base.httpRequest');
+    expect(requests.map(({ name }) => name)).toEqual(['Get access token', 'Append row']);
+
+    for (const node of requests) {
+      expect(node).toMatchObject({
+        typeVersion: 4.5,
+        retryOnFail: true,
+        maxTries: 2,
+        onError: 'continueErrorOutput',
+        parameters: {
+          method: 'POST',
+          options: {
+            timeout: 10_000,
+            response: { response: { fullResponse: true, neverError: true } },
+          },
+        },
+      });
+      expect(node.credentials).toBeUndefined();
+    }
+  });
+
+  it('asks for a token with the assertion, as a form', () => {
+    expect(parametersOf('Get access token')).toMatchObject({
+      url: 'http://egress:8080/google-oauth/token',
+      contentType: 'form-urlencoded',
+      bodyParameters: {
+        parameters: [
+          { name: 'grant_type', value: 'urn:ietf:params:oauth:grant-type:jwt-bearer' },
+          { name: 'assertion', value: '={{ $json.token }}' },
+        ],
+      },
+    });
+  });
+
+  it('signs the five claims of a token request that lasts five minutes', () => {
+    const node = nodeNamed(report(), 'Sign assertion');
+    expect(node).toMatchObject({
+      type: 'n8n-nodes-base.jwt',
+      onError: 'continueErrorOutput',
+      parameters: { operation: 'sign', useJson: true },
+      credentials: { jwtAuth: { id: 'fixwellCredGoogle1' } },
+    });
+    let now = 1_800_000_000_999;
+    const clock = { now: () => (now += 1_000) };
+    const claims = evaluate(String(parametersOf('Sign assertion')['claimsJson']), {
+      $json: { service_account_email: 'reports@example.com' },
+      Date: clock,
+    });
+
+    expect(JSON.parse(String(claims))).toEqual({
+      iss: 'reports@example.com',
+      scope: 'https://www.googleapis.com/auth/spreadsheets',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: 1_800_000_001,
+      exp: 1_800_000_301,
+    });
+  });
+
+  it('puts the encoded sheet id and range into the path of the append', () => {
+    const url = String(parametersOf('Append row')['url']);
+    const figures = { sheet_id: 'a/b?c#d', sheet_range: "'Daily figures'!A:K" };
+    const $ = (name: string): unknown => {
+      expect(name).toBe('Read figures');
+      return { first: () => ({ json: figures }) };
+    };
+
+    expect(url.startsWith('=')).toBe(true);
+    const built = url
+      .slice(1)
+      .replace(/\{\{([\s\S]*?)\}\}/g, (_, body: string) => String(evaluate(`={{${body}}}`, { $ })));
+
+    expect(built).toBe(
+      "http://egress:8080/google-sheets/v4/spreadsheets/a%2Fb%3Fc%23d/values/'Daily%20figures'!A%3AK:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS",
+    );
+    expect(parametersOf('Append row')).toMatchObject({
+      sendHeaders: true,
+      headerParameters: {
+        parameters: [{ name: 'Authorization', value: '=Bearer {{ $json.body.access_token }}' }],
+      },
+      contentType: 'json',
+      specifyBody: 'json',
+    });
+  });
+
+  it('appends the day and the ten figures, in the order of the columns', () => {
+    const columns = [
+      'day',
+      'inquiries',
+      'form',
+      'email',
+      'emergency',
+      'soon',
+      'routine',
+      'fallback',
+      'with_failed_step',
+      'failures',
+      'avg_duration_ms',
+    ];
+    const figures = {
+      sheet_id: 'not part of the row',
+      ...Object.fromEntries(columns.map((column, index) => [column, index])),
+    };
+    const body = evaluate(String(parametersOf('Append row')['jsonBody']), {
+      $: () => ({ first: () => ({ json: figures }) }),
+    });
+
+    expect(JSON.parse(String(body))).toEqual({ values: [columns.map((_, index) => index)] });
+  });
+
+  const statement = (name: string): { query: string; replacement: string | undefined } => {
+    const { query, options } = parametersOf(name) as {
+      query: string;
+      options: { queryReplacement?: string };
+    };
+    return { query, replacement: options.queryReplacement };
+  };
+
+  it('claims the day and marks it with constant statements', () => {
+    expect(statement('Claim the day')).toEqual({
+      query:
+        "WITH ins AS (INSERT INTO daily_reports (day) VALUES ((now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING RETURNING day) SELECT EXISTS (SELECT 1 FROM ins) AS claimed, (now() AT TIME ZONE 'UTC')::date::text AS day",
+      replacement: undefined,
+    });
+    expect(statement('Mark done')).toEqual({
+      query:
+        "UPDATE daily_reports SET result = 'ok', inquiries = $2, duration_ms = (extract(epoch FROM now() - at) * 1000)::integer WHERE day = $1",
+      replacement:
+        "={{ [$('Claim the day').first().json.day, $('Read figures').first().json.inquiries] }}",
+    });
+    for (const step of ['token', 'append', 'database']) {
+      expect(statement(`Mark failed: ${step}`)).toEqual({
+        query:
+          "UPDATE daily_reports SET result = 'error', failed_step = $2, duration_ms = (extract(epoch FROM now() - at) * 1000)::integer WHERE day = $1",
+        replacement: '={{ [$json.day, $json.step] }}',
+      });
+      expect(nodeNamed(report(), `Mark failed: ${step}`)?.onError).toBe('continueRegularOutput');
+    }
+  });
+
+  it('reads the figures with one constant statement', () => {
+    const { query, replacement } = statement('Read figures');
+
+    expect(query).toMatch(/^WITH /);
+    expect(query).not.toMatch(/\{\{|\$\d|;/);
+    expect(replacement).toBeUndefined();
+  });
+
+  it('uses the app database for every statement', () => {
+    const queries = report().nodes.filter((node) => node.type === 'n8n-nodes-base.postgres');
+
+    expect(queries).toHaveLength(6);
+    for (const node of queries) {
+      expect(node.credentials).toEqual({
+        postgres: { id: 'fixwellCredAppDb01', name: 'Fixwell app database' },
+      });
+    }
+  });
+
+  it('runs at 23:50, and stores nothing of a run', () => {
+    expect(nodeNamed(report(), 'Every night')).toMatchObject({
+      type: 'n8n-nodes-base.scheduleTrigger',
+      parameters: { rule: { interval: [{ field: 'cronExpression', expression: '50 23 * * *' }] } },
+    });
+    expect(report().settings).toEqual({
+      errorWorkflow: 'fixwellErrors0001',
+      executionOrder: 'v1',
+      executionTimeout: 120,
+      saveDataErrorExecution: 'none',
+      saveDataSuccessExecution: 'none',
+      timezone: 'UTC',
+    });
+    expect((report() as Workflow & { id: string }).id).toBe('fixwellReport0001');
+  });
+
+  it('is copied for the tests with another id, name and schedule, and nothing else', () => {
+    const committed = readFileSync(
+      resolve(import.meta.dirname, '../../workflows', `${file}.json`),
+      'utf8',
+    );
+    const original = JSON.parse(committed) as Workflow & { id: string; name: string };
+    const copy = JSON.parse(testCopyOf(committed)) as Workflow & { id: string; name: string };
+    const trigger = original.nodes.findIndex((node) => node.name === 'Every night');
+
+    expect(copy.id).toBe('fixwellReportTest1');
+    expect(copy.name).toBe('Nightly report (test copy)');
+    expect(copy.nodes[trigger]?.parameters).toEqual({
+      rule: { interval: [{ field: 'seconds', secondsInterval: 10 }] },
+    });
+    expect({
+      ...copy,
+      id: original.id,
+      name: original.name,
+      nodes: copy.nodes.map((node, index) =>
+        index === trigger ? { ...node, parameters: original.nodes[trigger]?.parameters } : node,
+      ),
+    }).toEqual(original);
   });
 });

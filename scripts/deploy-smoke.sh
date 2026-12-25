@@ -339,22 +339,32 @@ assert_intake_reaches_the_mock() {
 }
 
 # Runs in the n8n container, which reaches the proxy and must not reach the mock. It uses node:http,
-# which tells a refusal of the proxy from a failed connection.
+# which tells a refusal of the proxy from a failed connection. It exits 0 only after every probe has
+# run and passed: Node also exits, without a word, when a promise is left unsettled.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 refusal_script='
 const http = require("node:http");
+process.exitCode = 1;
 const call = (method, url) => new Promise((resolve) => {
+  let answered = false;
+  const cut = () => resolve("cut off");
   const request = http.request(url, { method, timeout: 5000 }, (response) => {
+    answered = true;
     let body = "";
     response.setEncoding("utf8");
     response.on("data", (chunk) => { body += chunk; });
     response.on("end", () => resolve(`${response.statusCode} ${body}`));
+    response.on("error", cut);
+    response.on("close", cut);
   });
   request.on("timeout", () => request.destroy(new Error("timeout")));
-  request.on("error", (error) => resolve(`no connection: ${error.code || error.message}`));
+  // After the headers of an answer, a failure does not mean that there was no connection.
+  request.on("error", (error) =>
+    resolve(answered ? "cut off" : `no connection: ${error.code || error.message}`));
   request.end();
 });
 (async () => {
+  let passed = true;
   for (const [method, url] of [
     ["POST", "http://egress:8080/slack/api/users.list"],
     ["GET", "http://egress:8080/__control/requests"],
@@ -363,14 +373,15 @@ const call = (method, url) => new Promise((resolve) => {
     if (answer !== `404 {"error":"not_allowed"}`) {
       // Only the start of it: an answer of the control API would hold tokens.
       console.log(`${method} ${url}: ${answer.slice(0, 3)}, not refused`);
-      process.exitCode = 1;
+      passed = false;
     }
   }
   const direct = await call("GET", "http://mock:8080/__control/health");
   if (!direct.startsWith("no connection: ")) {
     console.log(`the mock is reachable from n8n: ${direct.slice(0, 3)}`);
-    process.exitCode = 1;
+    passed = false;
   }
+  if (passed) process.exitCode = 0;
 })();'
 
 # Runs in the mock's container: the refused Slack call must not have been passed on.

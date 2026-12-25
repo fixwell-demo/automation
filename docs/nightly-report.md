@@ -102,10 +102,10 @@ the default range is sent as `Daily!A%3AK`. It was not tried against Google.
 
 In the local and test stacks `egress` is the mock. In the deployment it is a forwarding proxy: the
 mock answers by default, and with `google-oauth` and `google-sheets` both in `EGRESS_LIVE` the two
-requests [reach Google](deployment.md#outside-calls). The proxy takes a narrower sheet id and range
-than the [configuration checks](#configuration): an id of at most 100 characters, and a range that
-once encoded is at most 100 characters and holds no `(`, `)`, `*`, `~`, `..`, `/` or `\`. Other
-values pass the start and then fail the report at the `append` step, with the mock as well.
+requests [reach Google](deployment.md#outside-calls). The proxy refuses some ranges that pass the
+[configuration checks](#configuration): one that holds `..`, `/` or `\`, and one that is longer than
+300 characters once encoded, which takes many characters outside ASCII. With such a range the start
+succeeds and the report fails at the `append` step, with the mock as well.
 
 ## What is stored
 

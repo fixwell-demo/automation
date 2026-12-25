@@ -193,6 +193,12 @@ const serviceBlock = (name: string): string => {
     .join('\n');
 };
 
+/** Every name under `services:`, so that a service added later is looked at too. */
+const serviceNames = (): string[] => {
+  const section = /^services:\n([\s\S]*?)(?=^[a-z])/m.exec(deploy)?.[1] ?? '';
+  return [...section.matchAll(/^ {2}([^ #][^:]*):/gm)].map((match) => match[1] ?? '');
+};
+
 describe('the outbound calls of the deployment', () => {
   it('the egress service runs the forwarding proxy', () => {
     const egress = serviceBlock('egress');
@@ -212,7 +218,9 @@ describe('the outbound calls of the deployment', () => {
     expect(mock).toContain("entrypoint: ['node', '/fixwell/mock/server.ts']");
     expect(mock).not.toMatch(/^ {4}ports:/m);
     expect(serviceBlock('egress')).toContain('networks: [internal, standin]');
-    for (const other of ['automation', 'postgres', 'db-init', 'reset', 'runners']) {
+    const others = serviceNames().filter((name) => !['egress', 'mock'].includes(name));
+    expect(others).toContain('automation');
+    for (const other of others) {
       expect(serviceBlock(other)).not.toContain('standin');
     }
     expect(deploy).toMatch(/^networks:\n(?: {2}.*\n)*? {2}standin:\n {4}internal: true$/m);

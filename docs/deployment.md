@@ -112,8 +112,8 @@ Failed executions keep the inquiry in clear in n8n's database for about 168 hour
 
 ## Outside calls
 
-Every outside call of the workflows goes to `egress:8080`, with the service as the first part of
-the path. `egress` is a forwarding proxy (`egress/src`) with a fixed list of allowed calls:
+Every outbound HTTP call of the workflows goes to `egress:8080`, with the service as the first
+part of the path. `egress` is a forwarding proxy (`egress/src`) with a fixed list of allowed calls:
 
 | Service         | Real host                       | Allowed calls                                      |
 | --------------- | ------------------------------- | -------------------------------------------------- |
@@ -125,9 +125,9 @@ the path. `egress` is a forwarding proxy (`egress/src`) with a fixed list of all
 | `google-oauth`  | `https://oauth2.googleapis.com` | `POST /token`                                      |
 | `google-sheets` | `https://sheets.googleapis.com` | `POST /v4/spreadsheets/<id>/values/<range>:append` |
 
-In the Sheets call, `<id>` is 1 to 100 letters, digits, `_` or `-`, and `<range>` is 1 to 100 of
-letters, digits and `! % _ . ' -`. It is the only call that may carry a query string, which is
-passed on unchanged.
+In the Sheets call, `<id>` is 1 to 200 letters, digits, `_` or `-`, and `<range>`, as encoded in
+the path, is 1 to 300 of letters, digits and `! % _ . ' ( ) * ~ -`. It is the only call that may
+carry a query string, which is passed on unchanged.
 
 ### Going live
 
@@ -137,8 +137,10 @@ the others stay on the mock. Like the other [variables](#variables-on-the-server
 at the next deploy.
 
 - `google-oauth` and `google-sheets` are listed together or not at all.
-- An unknown name, or only one of the two Google services, stops `egress` at start with
-  exit code 78. `automation` waits for `egress` to be healthy, so it does not start.
+- An unknown name, or only one of the two Google services, stops `egress` with exit code 78 at
+  every restart. `automation` waits for `egress` to be healthy, so it does not start, and the
+  public log of the deploy job only says that the new version did not become healthy. The reason is
+  in the log of the `egress` container only.
 - With a service live, the matching variable must hold a real token: `ANTHROPIC_API_KEY`,
   `HUBSPOT_ACCESS_TOKEN` or `SLACK_BOT_TOKEN`. For Google it is the group
   `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_KEY_B64` and `GOOGLE_SHEET_ID`.
@@ -234,7 +236,9 @@ containers logged.
 `INBOUND_HMAC_SECRET` is a long random value shared only with the website, and
 `OPS_APP_HMAC_SECRET` one shared only with the operations app. While a service is answered by the
 mock, its `ANTHROPIC_API_KEY`, `HUBSPOT_ACCESS_TOKEN` or `SLACK_BOT_TOKEN` must be a made-up value:
-the mock records the headers it receives. A service in `EGRESS_LIVE` needs a real one.
+the proxy passes the authorisation headers on to the mock, which keeps the headers of the requests
+it receives in memory (the last `MOCK_MAX_REQUESTS` requests, 200). Only `egress` can reach the
+mock. A service in `EGRESS_LIVE` needs a real one.
 
 `EGRESS_LIVE` is optional and empty by default, so the server's `.env` needs no line for it. It
 names the services that reach their real hosts ([Outside calls](#outside-calls)).
@@ -378,3 +382,9 @@ The reset does not clear:
   and fire at 23:50 UTC, while the older mock has no answer prepared for Google: expect a failure
   row and an alert each night (inferred, not tried). Unpublish it in the editor before such a
   rollback.
+- A rollback to an image from before the [forwarding proxy](#outside-calls), after a service has
+  been made live, runs the mock under the name `egress` on the `internal` network. n8n then sends
+  that service's real token to the mock, which keeps request headers in memory behind a control API
+  without authentication that `automation` and `runners` can reach. Before such a rollback, empty
+  `EGRESS_LIVE` and replace the real tokens in `.env` with made-up values. Otherwise accept that the
+  mock holds them, and restart `egress` to empty its memory; later calls fill it again.

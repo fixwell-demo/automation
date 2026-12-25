@@ -155,10 +155,12 @@ services:
       - traefik.http.middlewares.automation-runs.ratelimit.burst=10
       - traefik.http.middlewares.automation-runs.ratelimit.sourcecriterion.ipstrategy.depth=1
 
-  # Every outbound call of the workflows and credentials goes to `egress`, a forwarding proxy with a
-  # fixed list of allowed calls. The services named in EGRESS_LIVE (comma-separated) go to their real
-  # host; all others go to `mock`, which stands in for them with fixed answers and passes nothing on.
-  # Neither is ever on `edge`: a service called `egress` there would answer other projects too.
+  # Every outbound HTTP call of the workflows goes to `egress`, a forwarding proxy with a fixed list
+  # of allowed calls. The services named in EGRESS_LIVE (comma-separated) go to their real host; all
+  # others go to `mock`, which stands in for them with fixed answers and passes nothing on. Neither is
+  # ever on `edge`: a service called `egress` there would answer other projects too.
+  # The mailbox (IMAP), when configured, is reached by n8n directly. `internal` is not an
+  # internal-only network: through it `egress` reaches the real hosts.
   egress:
     <<: *service
     image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}

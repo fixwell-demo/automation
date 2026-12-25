@@ -3,7 +3,8 @@
 # creates the credentials from the environment, imports and publishes the workflows baked into it
 # and unpublishes any other, then replaces itself with the n8n server, so nothing answers before
 # all of it is in place. The CLI commands work on a database the server has never started on, and a
-# publish or unpublish made while n8n is stopped is applied when it starts.
+# publish or unpublish made while n8n is stopped is applied when it starts: an unpublished webhook
+# can still answer for a moment then.
 #
 # Exits 78 when a required variable is empty. No value is ever printed.
 # FIXWELL_WORKFLOWS_DIR and FIXWELL_SERVER exist for the tests only.

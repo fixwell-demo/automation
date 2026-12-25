@@ -42,8 +42,9 @@ the workflow cannot verify a signature over it. The timestamp must be within
 The 429 is sent for a new event when 60 website inquiries have been accepted in the last hour
 ([hourly cap](#hourly-cap)). It carries `Retry-After: 600`. Nothing is recorded or processed, so
 the sender may send the same event again later. An event that was accepted before is still
-answered with 200. Below the cap, two requests with the same new event id that arrive at the same
-moment get one 202 and one 200.
+answered with 200. Two requests with the same new event id that arrive at the same moment get one
+202 and one 200; if other inquiries reach the cap at that same moment, the second can get 429, and
+200 when it is sent again.
 
 Each entry of `details` is a path and a rule name, for example `data.email: format`. Submitted
 values and unknown key names are not repeated back.
@@ -271,6 +272,11 @@ Requests with different ids that arrive at the same moment can all see 59 and al
 can be overshot slightly. The nightly reset empties the table the cap counts, so the count starts
 again.
 
+Anyone who can submit the website's form can use the cap up. Genuine inquiries are then refused until
+earlier ones are more than an hour old. The website's contract promises only up to 3 retries of a
+failed delivery and does not mention `Retry-After`, so a refused inquiry can be lost. Nothing in
+this project records a refused inquiry: no stored execution, no failure row, no alert.
+
 ## Credentials and outbound calls
 
 `npm run up` creates these six n8n credentials from environment variables, and up to two optional
@@ -358,8 +364,8 @@ curl -X DELETE http://localhost:8089/__control/state
   table of valid and invalid events is checked with Ajv. One test then changes the contract rule
   by rule and requires that some case notices each change.
 - **Gate tests** (`tests/integration/intake-gate.test.ts`): every case of the table is posted to
-  the running stack, followed by the 401 variants, multipart requests, duplicates, deeply nested
-  bodies and the size limit.
+  the running stack, followed by the 401 variants, multipart requests, duplicates, the hourly cap,
+  deeply nested bodies and the size limit.
 - **Pipeline tests** (`tests/integration/intake-pipeline.test.ts`): what each recorded request
   must and must not contain, unusable model answers, instructions hidden in a message, each
   failure path, attempt counts, and the signature and contract of the forwarded event.

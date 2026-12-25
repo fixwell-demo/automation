@@ -77,6 +77,10 @@ covers a workflow whose file was removed or given another id, and one that someb
 the editor: publishing it there lasts until the next start. A workflow whose file is in the image
 and whose variables are not set is not one of these; the import leaves it unpublished.
 
+The unpublishing is not complete the instant the server starts: n8n opens its port and serves the
+webhooks it had registered, and only then applies the unpublish. The webhook of such a workflow can
+still answer for a moment.
+
 The workflow is unpublished, not deleted: it and its past executions stay in the database, and it
 can be archived or deleted in the editor. If the list cannot be read or a workflow cannot be
 unpublished, the start stops with the reason and n8n does not start, as at every other step.
@@ -238,7 +242,8 @@ their own under `inbound-email-imap`. It also checks that each database role is 
 database, that the `n8n` role is not a superuser, the container users, that no port is published and
 that `egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n,
 sends a second signed inquiry, checks the mock server and the run log for it, and removes everything
-again. It prints how long each start took, to compare with the 180 seconds the server waits. Set
+again. Before that restart it publishes a workflow that is not in the repository; after it, it checks
+that this workflow is unpublished and that its webhook no longer answers. It prints how long each start took, to compare with the 180 seconds the server waits. Set
 `KEEP_IMAGE=1` to keep the built image.
 
 ## Reaching the editor

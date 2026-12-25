@@ -45,8 +45,9 @@ webhooks, the health check and whatever else n8n serves without one.
 At every start the `automation` container (`deploy/start.sh`) applies the
 [database migrations](runs-and-errors.md#migrations), writes the
 [settings](nightly-report.md#what-is-stored) that come from its environment into the application
-database, creates the n8n credentials from that environment, imports the workflows in its image and
-publishes them, and only then starts n8n. A workflow whose optional variables are not set is
+database, creates the n8n credentials from that environment, imports the workflows in its image,
+unpublishes every [other published workflow](#workflows-that-are-not-in-the-repository), publishes
+those of the image, and only then starts n8n. A workflow whose optional variables are not set is
 imported but not published, and the start says so:
 `not published: Mailbox intake (no mailbox configured)` without a
 [mailbox](mailbox-intake.md#configuration), and
@@ -67,8 +68,18 @@ Two more are made only when their variables are set ([below](#variables-on-the-s
 the inbound mailbox and one for the Google service account. One made earlier stays in n8n when the
 variables are removed: delete it in the editor.
 
-Removing a workflow file from the repository does not retire the workflow in production: the
-import only adds and publishes. Unpublish or archive it in the editor as well.
+### Workflows that are not in the repository
+
+The repository is the source of truth for what runs. After the import and before publishing, the
+start lists the workflows that n8n has published and unpublishes each one whose id is not that of a
+workflow file in the image, with one line each: `unpublished: <id> (not in the repository)`. That
+covers a workflow whose file was removed or given another id, and one that somebody made by hand in
+the editor: publishing it there lasts until the next start. A workflow whose file is in the image
+and whose variables are not set is not one of these; the import leaves it unpublished.
+
+The workflow is unpublished, not deleted: it and its past executions stay in the database, and it
+can be archived or deleted in the editor. If the list cannot be read or a workflow cannot be
+unpublished, the start stops with the reason and n8n does not start, as at every other step.
 
 ## What is real and what is a mock in the deployment
 
@@ -272,6 +283,11 @@ The reset does not clear:
   still parsed the request by then. The server's policy allows no body-size middleware on the
   project's router, so a cap on the request size for this route has to come from the proxy's
   global configuration or from the CDN in front of it.
+- A rollback runs the older image's own start sequence. An image built before the start
+  [unpublished workflows that are not in the repository](#workflows-that-are-not-in-the-repository)
+  does not have that step: what a newer version added stays published, as the next three notes
+  describe, and has to be unpublished by hand. An image that has the step unpublishes at its start
+  what it does not hold; tables and credentials stay.
 - If the deployment is rolled back to an image without the run log, the workflows that the older
   image does not contain stay published in the database: the run log (`Runs`) and the error
   handler (`Error handler`), and, in a version without the intake, the inquiry intake

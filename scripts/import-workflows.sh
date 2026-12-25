@@ -1,5 +1,6 @@
 #!/bin/sh
 # Imports the workflows mounted in the n8n container, publishes them and checks they are active.
+# A published workflow that is not among them is unpublished.
 #
 # The ids to publish are read inside the container, from the directory it imports, so that
 # nothing is imported (and thereby unpublished) without being published again.
@@ -52,7 +53,9 @@ output=$(n8n_cli import:workflow --separate --input=/workflows) ||
   fail "import failed:
 $output"
 
-# Import leaves every workflow unpublished.
+unpublish_stale "$ids" || fail "$problem"
+
+# Import leaves every workflow in the files unpublished.
 for id in $published; do
   output=$(n8n_cli publish:workflow --id="$id") ||
     fail "publishing $id failed:

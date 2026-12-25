@@ -3,7 +3,7 @@
 # generated secrets and a network of its own in place of `edge`, then checks the result, including
 # signed inquiries through the intake workflow against the mock server of the stack, after the
 # first start and after a restart, the public run log, and the application database with its `reset`
-# service.
+# service. A published workflow that is not in the image has to be unpublished by a restart.
 # Everything it creates is named automation-smoke..., apart from the image tag, and is removed.
 #
 # KEEP_IMAGE=1  keep the ghcr.io/fixwell-demo/automation:smoke tag
@@ -381,6 +381,70 @@ assert_report_workflow_is_left_unpublished() {
   step 'the report workflow is imported and not published'
 }
 
+# A workflow that no file in the repository holds, as one made by hand in the editor would be.
+stale_id=smokeStaleCheck01
+stale_answer='{"stale":"check"}'
+stale_workflow='{"id":"smokeStaleCheck01","name":"Smoke: not in the repository","nodes":[
+{"id":"5a1e0000-0000-4000-8000-000000000001","name":"Webhook","type":"n8n-nodes-base.webhook",
+"typeVersion":2,"position":[0,0],"webhookId":"5a1e0000-0000-4000-8000-000000000002",
+"parameters":{"httpMethod":"GET","path":"stale-check","responseMode":"lastNode","options":{}}},
+{"id":"5a1e0000-0000-4000-8000-000000000003","name":"Answer","type":"n8n-nodes-base.set",
+"typeVersion":3.4,"position":[220,0],"parameters":{"assignments":{"assignments":[
+{"id":"stale","name":"stale","type":"string","value":"check"}]},"options":{}}}],
+"connections":{"Webhook":{"main":[[{"node":"Answer","type":"main","index":0}]]}},
+"settings":{"executionOrder":"v1","saveDataSuccessExecution":"none"}}'
+
+# Adds it to the running stack with the n8n CLI, and waits until the server serves its webhook.
+publish_stale_workflow() {
+  # shellcheck disable=SC2016 # expanded by the shell in the container
+  output=$(compose exec -T automation sh -c 'printf %s "$1" >/tmp/stale-check.json' sh \
+    "$stale_workflow" 2>&1) || fail "writing the stale workflow failed: $output"
+  output=$(compose exec -T automation n8n import:workflow --input=/tmp/stale-check.json 2>&1) ||
+    fail "importing the stale workflow failed: $output"
+  output=$(compose exec -T automation n8n publish:workflow --id="$stale_id" 2>&1) ||
+    fail "publishing the stale workflow failed: $output"
+  deadline=$(($(date +%s) + 90))
+  while :; do
+    body=$(get /webhook/stale-check 2>&1) || true
+    [ "$body" != "$stale_answer" ] || break
+    [ "$(date +%s)" -lt "$deadline" ] || fail "/webhook/stale-check not answering after 90s: $body"
+    sleep 2
+  done
+  step 'a workflow that is not in the repository is published and answers'
+}
+
+# Prints "<status> <body>" of its webhook. wget would not show the body of a 404.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+stale_webhook_script='
+fetch("http://automation:5678/webhook/stale-check", { signal: AbortSignal.timeout(5000) })
+  .then(async (response) => console.log(response.status, await response.text()))
+  .catch((error) => {
+    console.log(error.message);
+    process.exit(1);
+  });'
+
+# The start unpublishes it before the server runs, so it is never served again. It is not deleted.
+assert_stale_workflow_is_unpublished() {
+  log=$(compose logs --no-color automation 2>&1) || fail 'reading the log of automation failed'
+  printf '%s\n' "$log" | grep -qF "unpublished: $stale_id (not in the repository)" ||
+    fail 'the start did not say that it unpublished the stale workflow'
+  active=$(compose exec -T automation n8n list:workflow --active=true --onlyId 2>&1) ||
+    fail "listing the active workflows failed: $active"
+  if printf '%s\n' "$active" | grep -qxF "$stale_id"; then
+    fail 'the stale workflow is still published'
+  fi
+  all=$(compose exec -T automation n8n list:workflow --onlyId 2>&1) ||
+    fail "listing the workflows failed: $all"
+  printf '%s\n' "$all" | grep -qxF "$stale_id" || fail 'the stale workflow was removed'
+  answer=$(docker run --rm --name "$probe" --network "$network" --entrypoint node "$image" \
+    -e "$stale_webhook_script" 2>&1) || fail "/webhook/stale-check: $answer"
+  case $answer in
+    '404 '*'is not registered'*) ;;
+    *) fail "/webhook/stale-check still answers: $answer" ;;
+  esac
+  step 'the restart unpublished it: its webhook is not registered'
+}
+
 # /webhook/ is routed publicly but matches no webhook: it must answer 404, without the editor page.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 bare_path_script='
@@ -597,11 +661,13 @@ step 'second up'
 up
 wait_for_webhooks
 
+publish_stale_workflow
 step 'restart of automation'
 restarted=$(date +%s)
 compose restart automation
 wait_for_webhooks
 step "the webhooks answered $(($(date +%s) - restarted))s after the restart began"
+assert_stale_workflow_is_unpublished
 # The credentials were imported again, this time next to the data key n8n made for itself.
 assert_intake_reaches_the_mock
 assert_run_log_shows_the_inquiry

@@ -39,7 +39,16 @@ case "$*" in
       exit 1
     fi
     ;;
-  'n8n list:workflow --active=true --onlyId') printf '%s\\n' "$STUB_ACTIVE" ;;
+  'n8n unpublish:workflow --id='*)
+    if [ "\${3#--id=}" = "$STUB_UNPUBLISH_FAIL_ID" ]; then
+      echo 'stub: unpublish refused'
+      exit 1
+    fi
+    ;;
+  'n8n list:workflow --active=true --onlyId')
+    printf '%s\\n' "$STUB_ACTIVE"
+    exit "$STUB_LIST_EXIT"
+    ;;
   *)
     echo "stub: unexpected n8n command: $*" >&2
     exit 64
@@ -88,6 +97,8 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
         STUB_IMPORT_OUTPUT: 'stub: imported',
         STUB_IMPORT_EXIT: '0',
         STUB_PUBLISH_FAIL_ID: '',
+        STUB_UNPUBLISH_FAIL_ID: '',
+        STUB_LIST_EXIT: '0',
         STUB_HAS_MAILBOX: 'yes',
         STUB_HAS_MAILBOX_EXIT: '0',
         STUB_HAS_GOOGLE: 'yes',
@@ -123,7 +134,14 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
       stdout: `published ${FIRST}\npublished ${SECOND}\n`,
       stderr: '',
     });
-    expect(calls()).toEqual([LIST_IDS, IMPORT, publish(FIRST), publish(SECOND), LIST_ACTIVE]);
+    expect(calls()).toEqual([
+      LIST_IDS,
+      IMPORT,
+      LIST_ACTIVE,
+      publish(FIRST),
+      publish(SECOND),
+      LIST_ACTIVE,
+    ]);
   });
 
   it('ignores the log lines around the active ids', async () => {
@@ -178,6 +196,78 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
+  describe('with a published workflow that is not among the files', () => {
+    const GONE = 'goneWorkflow0003';
+    // An id that n8n takes from an imported file, unlike those it makes itself.
+    const BY_HAND = 'made-by_hand';
+    const unpublish = (id: string): string =>
+      `compose exec -T n8n n8n unpublish:workflow --id=${id}`;
+    const line = (id: string): string => `unpublished: ${id} (not in the repository)\n`;
+    const listed = ['Acquiring database migration lock...', FIRST, GONE, SECOND, BY_HAND].join(
+      '\n',
+    );
+
+    beforeEach(addBoth);
+
+    it('unpublishes it before publishing, and says so', async () => {
+      const result = await importWorkflows({ STUB_ACTIVE: listed });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `${line(GONE)}${line(BY_HAND)}published ${FIRST}\npublished ${SECOND}\n`,
+        stderr: '',
+      });
+      expect(calls()).toEqual([
+        LIST_IDS,
+        IMPORT,
+        LIST_ACTIVE,
+        unpublish(GONE),
+        unpublish(BY_HAND),
+        publish(FIRST),
+        publish(SECOND),
+        LIST_ACTIVE,
+      ]);
+    });
+
+    it('does not count one that is in the files and left unpublished', async () => {
+      addWorkflow('third.json', { id: MAILBOX, name: 'Mailbox intake' });
+
+      const result = await importWorkflows({
+        STUB_HAS_MAILBOX: 'no',
+        STUB_ACTIVE: `${FIRST}\n${SECOND}\n${MAILBOX}`,
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).not.toContain('unpublished:');
+      expect(calls()).not.toContain(unpublish(MAILBOX));
+    });
+
+    it('publishes nothing when it cannot be unpublished', async () => {
+      const result = await importWorkflows({
+        STUB_ACTIVE: listed,
+        STUB_UNPUBLISH_FAIL_ID: GONE,
+      });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain(`unpublishing ${GONE} failed`);
+      expect(result.stderr).toContain('stub: unpublish refused');
+      expect(result.stdout).toBe('');
+      expect(calls()).toEqual([LIST_IDS, IMPORT, LIST_ACTIVE, unpublish(GONE)]);
+    });
+
+    it('publishes nothing when the active workflows cannot be listed', async () => {
+      const result = await importWorkflows({
+        STUB_LIST_EXIT: '1',
+        STUB_ACTIVE: 'stub: no database',
+      });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('listing the active workflows failed');
+      expect(result.stderr).toContain('stub: no database');
+      expect(calls()).toEqual([LIST_IDS, IMPORT, LIST_ACTIVE]);
+    });
+  });
+
   describe('with the mailbox workflow', () => {
     beforeEach(() => {
       addBoth();
@@ -196,6 +286,7 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
         LIST_IDS,
         HAS_MAILBOX,
         IMPORT,
+        LIST_ACTIVE,
         publish(FIRST),
         publish(SECOND),
         publish(MAILBOX),
@@ -246,6 +337,7 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
         LIST_IDS,
         HAS_GOOGLE,
         IMPORT,
+        LIST_ACTIVE,
         publish(FIRST),
         publish(REPORT),
         publish(SECOND),

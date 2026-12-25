@@ -150,3 +150,33 @@ describe('the smoke test of the deployed image without a Google sheet', () => {
     expect(smoke).toMatch(/^ {2}wait_for_run_log google-workspace-apis report-fixtures$/m);
   });
 });
+
+describe('the smoke test of the deployed image with a workflow that is not in the repository', () => {
+  const smoke = read('scripts/deploy-smoke.sh');
+  const bodyOf = (name: string): string | undefined =>
+    new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, 'm').exec(smoke)?.[0];
+
+  it('publishes it before the restart and checks it after', () => {
+    expect(smoke).toMatch(
+      /^publish_stale_workflow\nstep 'restart of automation'\n[\s\S]*?^compose restart automation\nwait_for_webhooks\n[\s\S]*?^assert_stale_workflow_is_unpublished$/m,
+    );
+  });
+
+  it('adds a webhook through the n8n CLI and waits until it answers', () => {
+    const body = bodyOf('publish_stale_workflow');
+
+    expect(body).toContain('n8n import:workflow');
+    expect(body).toContain('n8n publish:workflow');
+    expect(body).toContain('get /webhook/stale-check');
+    expect(smoke).toContain('"path":"stale-check"');
+  });
+
+  it('wants it unpublished, said so, kept and no longer answering', () => {
+    const body = bodyOf('assert_stale_workflow_is_unpublished');
+
+    expect(body).toContain('"unpublished: $stale_id (not in the repository)"');
+    expect(body).toContain('n8n list:workflow --active=true --onlyId');
+    expect(body).toContain('n8n list:workflow --onlyId');
+    expect(body).toContain('is not registered');
+  });
+});

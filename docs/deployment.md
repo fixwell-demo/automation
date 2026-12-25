@@ -186,7 +186,9 @@ mail server of its own, and a real one has
 
 Use a dedicated, empty mailbox. When the workflow is first published, every unread mail under
 2,000,000 bytes already in it is taken and marked read. At most about 20 an hour are processed,
-and the rest are never processed.
+and the rest are never processed. Check
+[what the mail server has to guarantee](mailbox-intake.md#before-a-real-mailbox-is-connected)
+first.
 
 ## Testing the deployment locally
 
@@ -259,5 +261,6 @@ The reset does not clear:
 - A rollback to an image without the mailbox intake leaves that workflow as it is in the
   database. Without mailbox variables it is not published, and stays so. Had a mailbox been
   configured, it would stay published and keep marking mail read, while the older inquiry intake
-  has no trigger for its calls, so those mails would be lost; whether that is announced was not tried. Unpublish it in the
-  editor.
+  has no trigger for its calls: each call fails to start, the mails are lost, and each batch gives
+  one failure row and one alert. The older image accepts the newer database schema. Unpublish the
+  mailbox workflow in the editor before such a rollback.

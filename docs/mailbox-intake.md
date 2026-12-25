@@ -9,8 +9,10 @@ and runs in the local and test stacks against a local mail server. The deploymen
 
 1. **`Mail`** (the IMAP trigger) takes every unread mail of `INBOX` that is smaller than
    2,000,000 bytes, and marks it read. That includes mail that was already unread in the mailbox
-   when the workflow was published. Attachments are not downloaded. Up to 20 mails can arrive as
-   one execution. A [larger mail](#size) is never downloaded.
+   when the workflow was published. Binary attachments are not downloaded; an attached plain-text
+   part can be taken as the mail's text. Up to 20 mails can arrive as one execution. A
+   [larger mail](#size) is never downloaded, and a
+   [mail that n8n cannot read](#before-a-real-mailbox-is-connected) stays unread.
 2. **`Small enough?`** lets a mail through when its plain text and HTML together are at most
    200,000 characters. A larger mail, or one that cannot be checked, goes no further. The content
    of a mail is untrusted and can be of any size, so this check runs in n8n's main process,
@@ -26,8 +28,8 @@ and runs in the local and test stacks against a local mail server. The deploymen
 8. **`Hand over`** keeps the inquiry and the time the mail reached the workflow.
 9. **`Run the pipeline`** calls the inquiry intake, once for each mail.
 10. **`Stop: mail not processed`** fails the execution when `Record event id` or
-    `Run the pipeline` failed for a mail. It runs after the accepted mails of the batch were handed
-    over.
+    `Run the pipeline` failed for a mail, or when a mail leaves `Record event id` without a true or
+    false result. It runs after the accepted mails of the batch were handed over.
 
 ## What is taken from a mail
 
@@ -41,12 +43,13 @@ and runs in the local and test stacks against a local mail server. The deploymen
 | Headers    | `Auto-Submitted`, `Precedence` and `List-Id`, the first 100 characters of each | to skip automatic and list mail           |
 
 The address is the angle-bracket group that ends the first mailbox of `From`, or, without such a
-group, that mailbox as a whole. It must be at most 254 characters and pass the same rule as the
+group, that mailbox as a whole. A comment in round brackets may follow either, as in
+`Dana Reyes <dana@example.com> (sent from phone)` or `dana@example.com (Dana Reyes)`. It must be at most 254 characters and pass the same rule as the
 address of a website inquiry ([step 3 of the intake](inquiry-intake.md#the-steps)).
 
 The name comes from the display name: parts in round or square brackets are dropped,
-`Last, First` is turned round, characters that do not belong to a name are removed and the result
-is cut to 120 characters. So `Dana Reyes (Home)` and `Reyes, Dana` both give `Dana Reyes`. The
+words without a letter are dropped, `Last, First` is turned round, characters that do not belong
+to a name are removed and the result is cut to 120 characters. So `Dana Reyes (Home)` and `Reyes, Dana` both give `Dana Reyes`. The
 part of the address before the `@` is used instead when nothing usable is left, or when the
 display name holds an `@`. The pipeline then masks the name like any other.
 
@@ -57,8 +60,11 @@ entities `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&apos;` and `&nbsp;` are d
 reduction is rough: quoted history that is not marked with `>`, as in an HTML reply, and
 signatures stay in the text.
 
-Attachments, the recipients, all other headers and everything beyond the lengths above are
-ignored.
+The recipients, binary attachments, all other headers and everything beyond the lengths above are
+ignored. n8n 3.7.6 takes the first `text/plain` part of a mail as its plain text, also when that
+part is an attached file. In an HTML-only mail with a `.txt` file attached, the file's content is
+then used and the HTML is discarded: the sender's words are lost, and the file's text goes to
+Claude and into the CRM.
 
 ## What is skipped
 
@@ -66,7 +72,8 @@ A skipped mail gets no row in the application database, no run record, no alert 
 the run log.
 
 A mail of 2,000,000 bytes or more, for example one with photos, is never downloaded. It stays
-**unread** in the mailbox.
+**unread** in the mailbox. So does a
+[mail that n8n cannot read](#before-a-real-mailbox-is-connected).
 
 The others stay in the mailbox, marked as read:
 
@@ -95,16 +102,18 @@ legitimate mail in the same hour is dropped.
 n8n marks a mail as read before the workflow runs. A mail whose processing fails is not fetched
 again. Nothing moves it or marks it unread. These are the known ways to lose one:
 
-| What happens                                                                                           | Announced                                                                                    |
-| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| the mailbox workflow's execution fails, for example without a task runner                              | yes, by the [error workflow](runs-and-errors.md#error-workflow); the whole batch can be lost |
-| the database statement of `Record event id` fails                                                      | yes, one failure and one alert for the batch, under `Mailbox intake`                         |
-| the call to the pipeline does not start                                                                | the same; the id is already recorded                                                         |
-| the call to the pipeline is refused because the caller is not listed                                   | not known, see [How the pipeline is called](#how-the-pipeline-is-called)                     |
-| `Small enough?` cannot check the mail                                                                  | no                                                                                           |
-| the pipeline starts and then fails with an error                                                       | yes, once, under `Inquiry intake`                                                            |
-| the mailbox workflow (300 seconds) or the pipeline (180 seconds) is cancelled by its execution timeout | possibly not, see the [error workflow's limits](runs-and-errors.md#error-workflow)           |
-| n8n stops between marking the mail read and finishing the pipeline                                     | not by these workflows as far as is known; this was not tried                                |
+| What happens                                                                                                | Announced                                                                                     |
+| ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| the mailbox workflow's execution fails, for example without a task runner                                   | yes, by the [error workflow](runs-and-errors.md#error-workflow); the whole batch can be lost  |
+| on a slow server, the first batch after a start finds no task runner within 20 seconds (inferred, not seen) | yes, one failure and one alert                                                                |
+| the database statement of `Record event id` fails, or the node gives no result at all                       | yes, one alert for the batch under `Mailbox intake`, and one failure row if it can be written |
+| the call to the pipeline does not start, as with an unpublished or missing pipeline                         | yes, one failure and one alert for the batch; the id is already recorded                      |
+| the call to the pipeline is refused because the caller is not listed                                        | no                                                                                            |
+| fetching a mail's text fails while the connection survives: n8n gives an empty text                         | no; skipped as empty                                                                          |
+| `Small enough?` cannot check the mail                                                                       | no                                                                                            |
+| the pipeline starts and then fails with an error                                                            | yes, once, under `Inquiry intake`                                                             |
+| the mailbox workflow (300 seconds) or the pipeline (180 seconds) is cancelled by its execution timeout      | possibly not, see the [error workflow's limits](runs-and-errors.md#error-workflow)            |
+| n8n stops between marking the mail read and finishing the pipeline                                          | not by these workflows as far as is known; this was not tried                                 |
 
 A mail over the cap is also marked read and not processed.
 
@@ -125,8 +134,14 @@ WITH recent AS (SELECT count(*) AS n FROM processed_events WHERE channel = 'emai
 
 It counts the emails accepted in the last 60 minutes. Skipped mail, duplicates and website
 inquiries do not count. Two executions that run at the same moment can both see 19 and both pass,
-so the cap can be overshot slightly. A mail over the cap is not retried. The nightly reset empties
-the counted table, so the count starts again.
+so the cap can be overshot slightly. A mail over the cap is not retried. The nightly reset empties the counted table, so the count
+starts again.
+
+Mail dropped by the cap leaves no count anywhere: junk can displace genuine mail without anyone
+seeing it. While the application database is failing, the cap does not apply, as the statement that counts
+cannot run. Every arriving batch then gives one stored failed execution, with the whole batch in
+clear (up to 20 mails of just under 2,000,000 bytes each, kept as long as n8n keeps failed
+executions), one alert and, if it can be written, one failure row.
 
 The cap exists because anyone who knows the address can send mail, and every accepted mail causes
 a Claude call and writes to the CRM. It also bounds how many of these pipelines start at once:
@@ -169,6 +184,15 @@ Street addresses and other people's names are sent as written. The words removed
 name described [above](#what-is-taken-from-a-mail). Words of a name that does not appear in the
 display name are not removed, for example in a signature.
 
+Parts of a display name in brackets are dropped from the name, so their words are not removed:
+with `Reyes (Dana)`, "Dana" reaches Claude. The text of an
+[attached text file](#what-is-taken-from-a-mail) can be what Claude receives.
+
+A display name that is not a person's name still gives words, and the public run log shows the
+first one and an initial: `14 Wrenfield Lane` appears as `Wrenfield L.`. A sender can therefore
+publish one chosen word of up to 30 letters, apostrophes or hyphens, plus an initial, at most
+about 20 times an hour.
+
 When the classification is a fallback, the deal description holds the start of the redacted
 message, subject line included.
 
@@ -196,10 +220,9 @@ that started and then fails with an error is announced once, by its own error wo
 `Inquiry intake`, and does not fail the mailbox execution. A pipeline cancelled by its timeout of 180 seconds may not be announced.
 
 The intake accepts calls only from listed workflows: `callerPolicy` is `workflowsFromAList` and
-`callerIds` names the mailbox workflow. A call from another workflow is refused. In a test with a
-caller that did not wait and had no error output, n8n stored a failed `Inquiry intake` execution,
-the caller succeeded and no alert was raised. This was not tried with a caller that has an error
-output, as the mailbox workflow has.
+`callerIds` names the mailbox workflow. A call from another workflow is refused, and nothing announces it. As `Run the pipeline` does not
+wait, the call returns before n8n 3.7.6 checks the caller list: the error output never sees the
+refusal, no error workflow runs, and n8n writes it to its log at debug level only.
 
 A called workflow has to be published before its caller. The import publishes in file-name order,
 and `inquiry-intake.json` sorts before `mailbox-intake.json`.
@@ -230,18 +253,44 @@ mailbox that was made anew would be ignored. With it off, n8n 3.7.6 clears the s
 when the trigger is activated, and still records and applies it while it stays connected. A
 mailbox that is made anew while the connection heals in place can therefore ignore new mail until
 the trigger is next activated. After a real outage the trigger is activated again and starts
-clean. A mail that someone else opens first is never taken.
+clean. A mail that someone else opens first is never taken. Without
+the tracking, mails that n8n cannot read are found again after every restart, so they add up.
 
 ## Size
 
 n8n loads every fetched mail of a batch, up to 20, into memory before the workflow starts. A few
 large mails could exhaust the container's memory. The trigger therefore asks the mail server only
 for unread mail smaller than 2,000,000 bytes. A larger mail stays unread in the mailbox and is
-not processed, and nothing reports it.
+not processed, and nothing reports it. This bounds memory, not the
+[cost of reading headers](#before-a-real-mailbox-is-connected).
 
 Up to 20 mails of just under that size are still held at once. The deployed n8n container is
 limited to 768 MiB; whether such a batch fits was not measured. Within a fetched mail,
 `Small enough?` still bounds the text.
+
+## Before a real mailbox is connected
+
+The intake depends on how the mail server behaves. None of the following was tried against a real
+mail server.
+
+- **The size search.** The server must honour the search for mails smaller than 2,000,000 bytes.
+- **A limit on header size.** n8n 3.7.6 unfolds a mail's headers before the mail is marked read
+  and before `Small enough?`, in a time that grows with the square of a header's length. For one
+  header of folded lines it was observed to take 0.6 to 0.9 seconds at 200 KB, 3 to 5 seconds at
+  400 KB and 69 seconds at 1.9 MB; nineteen headers of 100 KB each took about 1 second. Meanwhile
+  n8n's main process answers nothing: the website intake, the run log and the health check wait.
+  Two mails like the largest would likely exceed n8n's 120-second connection timeout, so that
+  they are never marked read and are fetched again (inferred, not seen). The server has to limit
+  one header to about 100 KB.
+- **Deeply nested mails.** n8n 3.7.6 refuses a mail structure nested deeper than 25 levels, for
+  example from more than about 20 nested multipart containers. It skips such a mail without an
+  error and does not mark it read. It looks at the first 20 unread mails of a search only: when
+  all of them are such mails, the intake stops with no execution, no failure row and no alert, and
+  the only sign is unread mail piling up. Try such a mail on the server: whether a given server
+  reports the structure in full is not established.
+
+To recover from a blocked intake, open or delete the old unread mails in the mailbox, then publish
+the workflow again.
 
 ## Configuration
 

@@ -28,14 +28,14 @@ each part.
 | Slack alerts with action buttons                               | alert with buttons deployed, one posted to Slack; handling the Acknowledge action is planned                                  |
 | Google Sheets and Gmail steps                                  | nightly Sheets report deployed, first nightly run not seen yet; key and sheet access checked outside n8n; Gmail steps planned |
 | Inbound email processed over IMAP                              | built, tested locally against a local mail server and mocks; no mailbox in the deployment                                     |
-| Sending domain with SPF, DKIM and DMARC                        | record check built and tested; no mail provider or records for the demo domain yet                                            |
+| Sending domain with SPF, DKIM and DMARC                        | records published for the demo domain and checked by the script                                                               |
 | Error workflow, retries and a tested failure path              | deployed; tested locally against mocks                                                                                        |
 | Public run log with masked values                              | live at flows.fixwelldemo.com                                                                                                 |
 | Application database with migrations and a reset to demo data  | deployed, holds the run log; reset tested locally                                                                             |
 
 Deployment to `flows.fixwelldemo.com` is automated from `main`
 ([docs/deployment.md](docs/deployment.md)). `showcase.yml` lists each feature and marks it
-`live` once it has been checked there, with its address, how to try it, and where its source
+`live` once it can be tried, with its address, how to try it, and where its source
 and tests are. The website form does not post to the deployment yet, so a visitor cannot submit an
 inquiry there.
 
@@ -71,8 +71,8 @@ the days of the nightly report.
 ## Sending domain records
 
 A script reads a domain's SPF, DKIM and DMARC records from DNS and reports what is missing, broken
-or weak. No mail provider has been set up for the demo's domain yet.
-[The record template, what is checked and what is not](docs/email-deliverability.md).
+or weak. The demo's domain has these records published; no mail has been sent from it yet.
+[The demo's records, the record template, what is checked and what is not](docs/email-deliverability.md).
 
 ```sh
 npm run dns:check -- --domain example.com --dkim-selector sel1

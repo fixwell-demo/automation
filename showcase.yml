@@ -51,9 +51,9 @@ entries:
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=inbound-email-imap
   - skill: email-deliverability
     title: Sending domain with SPF, DKIM and DMARC
-    status: planned
-    url:
-    try:
+    status: live
+    url: https://github.com/fixwell-demo/automation/blob/main/docs/email-deliverability.md
+    try: 'Look up the DNS records of fixwelldemo.com (names fixwelldemo.com, send.fixwelldemo.com, resend._domainkey.fixwelldemo.com and _dmarc.fixwelldemo.com). Or clone the repository and run npm run dns:check -- --domain fixwelldemo.com --dkim-selector resend --mail-from send.fixwelldemo.com --spf-include _spf.forge.rmta.net, which exits 0 with five passes and three warnings.'
     source: scripts/check-mail-dns.ts
     tests: tests/unit/mail-dns.test.ts
     runs:

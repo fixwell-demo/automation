@@ -78,6 +78,9 @@ services:
       GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
       GOOGLE_SHEET_RANGE: ${GOOGLE_SHEET_RANGE:-}
 
+      # The HubSpot account's record pages, up to the portal id, for the link in the Slack alert.
+      HUBSPOT_RECORDS_URL: ${HUBSPOT_RECORDS_URL:-}
+
       # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
       # default, set here so that it cannot change unnoticed.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'

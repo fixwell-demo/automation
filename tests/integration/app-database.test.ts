@@ -29,11 +29,13 @@ const SETTINGS = {
   google_service_account_email: env['GOOGLE_SERVICE_ACCOUNT_EMAIL'],
   google_sheet_id: env['GOOGLE_SHEET_ID'],
   google_sheet_range: 'Daily!A:K',
+  hubspot_records_url: env['HUBSPOT_RECORDS_URL'],
 };
 
 const WRITTEN =
   'settings: wrote google_service_account_email, google_sheet_id ' +
-  `(${String(env['GOOGLE_SHEET_ID']?.length)} characters), google_sheet_range (Daily!A:K)`;
+  `(${String(env['GOOGLE_SHEET_ID']?.length)} characters), google_sheet_range (Daily!A:K)\n` +
+  'settings: wrote hubspot_records_url';
 
 const fixture = (table: string): Record<string, unknown>[] =>
   JSON.parse(readFileSync(join(ROOT, 'db/fixtures', `${table}.json`), 'utf8')) as Record<
@@ -158,27 +160,37 @@ describe('application database', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
     ]);
   });
 
-  it('holds the settings of the environment, and only while its group is set', async () => {
+  it('holds the settings of the environment, and only while they are set', async () => {
     expect(await appSettings()).toEqual(SETTINGS);
 
     const without = [
       'GOOGLE_SERVICE_ACCOUNT_EMAIL',
       'GOOGLE_SERVICE_ACCOUNT_KEY_B64',
       'GOOGLE_SHEET_ID',
+      'HUBSPOT_RECORDS_URL',
     ].flatMap((name) => ['-e', `${name}=`]);
-    const settings = (): Promise<Result> =>
+    const settings = (variables: string[] = without): Promise<Result> =>
       compose(
         env,
-        ['exec', '-T', ...without, 'n8n', 'node', '/fixwell/settings.cjs'],
+        ['exec', '-T', ...variables, 'n8n', 'node', '/fixwell/settings.cjs'],
         CLI_TIMEOUT_MS,
       );
     try {
+      const refused = await settings(['-e', 'HUBSPOT_RECORDS_URL=https://evil.example/contacts/1']);
+      expect(refused.code).not.toBe(0);
+      expect(refused.stderr).toContain('HUBSPOT_RECORDS_URL');
+      expect(refused.stderr).not.toContain('evil.example');
+      expect(await appSettings()).toEqual(SETTINGS);
+
       expect(succeeded(await settings())).toBe(
-        `settings: removed ${Object.keys(SETTINGS).join(', ')} (no Google sheet configured)\n`,
+        'settings: removed google_service_account_email, google_sheet_id, google_sheet_range ' +
+          '(no Google sheet configured)\n' +
+          'settings: removed hubspot_records_url (no HubSpot records address configured)\n',
       );
       expect(await appSettings()).toEqual({});
       expect(succeeded(await settings())).toBe(
-        'settings: no Google sheet configured, no keys to remove\n',
+        'settings: no Google sheet configured, no keys to remove\n' +
+          'settings: no HubSpot records address configured, no key to remove\n',
       );
     } finally {
       succeeded(await runScript(env, 'scripts/migrate.sh'));

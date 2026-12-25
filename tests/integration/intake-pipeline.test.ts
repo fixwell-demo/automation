@@ -5,7 +5,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
-import { clearFormEvents, intakeRuns, renameTable, type IntakeRun } from '../helpers/app-db.ts';
+import {
+  clearFormEvents,
+  intakeRuns,
+  removeSetting,
+  renameTable,
+  replaceSetting,
+  type IntakeRun,
+} from '../helpers/app-db.ts';
 import {
   activeExecutions,
   deleteCredential,
@@ -281,7 +288,10 @@ describe('an inquiry when every service answers', () => {
     expect(message.blocks[2]?.text?.text).toBe('Demo classification from the mock');
     expect(buttons(run)).toMatchObject([
       { action_id: 'inquiry_ack', value: run.event.id },
-      { url: 'https://app.hubspot.com/contacts/0/record/0-3/7001' },
+      {
+        action_id: 'inquiry_open_deal',
+        url: `${secret('HUBSPOT_RECORDS_URL')}/record/0-3/7001`,
+      },
     ]);
     const clearValues = [data.email, String(data.phone), data.name, data.message, 'NB1 4QT'];
     for (const clear of clearValues) {
@@ -332,6 +342,39 @@ describe('an inquiry when every service answers', () => {
     expect(await activeExecutions(INTAKE_WORKFLOW_ID)).toMatchObject([
       { workflowId: INTAKE_WORKFLOW_ID, status: 'running', stoppedAt: null },
     ]);
+  });
+});
+
+describe('the deal link of the alert', () => {
+  const KEY = 'hubspot_records_url';
+
+  it.each<[string, () => Promise<() => Promise<void>>]>([
+    ['without the setting', () => removeSetting(KEY)],
+    ['with a script for an address', () => replaceSetting(KEY, 'javascript:alert(1)')],
+  ])('is left out %s, and nothing fails', async (_name, change) => {
+    const restore = await change();
+    try {
+      const run = await triage();
+
+      expect(run.failure).toBeUndefined();
+      expect(buttons(run).map((button) => button.action_id)).toEqual(['inquiry_ack']);
+      expect(JSON.stringify(alert(run))).not.toContain('/record/0-3/');
+      expect(triaged(run).data.crm.deal_id).toBe('7001');
+    } finally {
+      await restore();
+    }
+  });
+
+  it('is left out, and the alert sent, when the settings cannot be read', async () => {
+    await renameTable('app_settings', 'app_settings_away');
+    try {
+      const run = await triage();
+
+      expect(run.failure).toBeUndefined();
+      expect(buttons(run).map((button) => button.action_id)).toEqual(['inquiry_ack']);
+    } finally {
+      await renameTable('app_settings_away', 'app_settings');
+    }
   });
 });
 

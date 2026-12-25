@@ -121,6 +121,16 @@ export async function removeSetting(key: string): Promise<() => Promise<void>> {
   return () => insert('app_settings', [{ key, value }]);
 }
 
+/** Replaces the value of a setting as no start would, and resolves with what puts it back. */
+export async function replaceSetting(key: string, value: string): Promise<() => Promise<void>> {
+  const restore = await removeSetting(key);
+  await insert('app_settings', [{ key, value }]);
+  return async () => {
+    await removeSetting(key);
+    await restore();
+  };
+}
+
 /** The settings written at start, by key. */
 export async function appSettings(): Promise<Record<string, string>> {
   const settings = await rows<{ key: string; value: string }>(

@@ -216,16 +216,17 @@ It needs Docker with Compose. It builds the image and starts `deploy/compose.yml
 secrets and a network of its own. It waits for the three webhooks, sends a signed inquiry and checks
 that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
 requests for it. It checks that the run log lists the run of that inquiry, serves the failures and
-refuses an unknown skill. It runs without a mailbox, and checks that the mailbox workflow is
-imported and not active, that the health, inquiry intake, error handler and run log workflows are
-active and that the start says so. It then changes
-three of the application tables, checks that `up` did not start `reset`, runs
-`docker compose run --rm -T reset` and checks that the tables and the run log
-hold the demo rows again, the two email runs also on their own under `inbound-email-imap`. It
-also checks that each database role is refused by the other database,
-that the `n8n` role is not a superuser, the container users, that no port is published and that
-`egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n, sends
-a second signed inquiry, checks the mock server and the run log for it, and removes everything
+refuses an unknown skill. It runs without a Google sheet, and checks that the nightly report is
+imported and not active, that the start says why (for the workflow, the credential and the settings)
+and that after the reset the run log holds the four demo report days. It runs without a mailbox, and
+checks that the mailbox workflow is imported and not active, that the health, inquiry intake, error
+handler and run log workflows are active and that the start says so. It then changes three of the
+application tables, checks that `up` did not start `reset`, runs `docker compose run --rm -T reset`
+and checks that the tables and the run log hold the demo rows again, the two email runs also on
+their own under `inbound-email-imap`. It also checks that each database role is refused by the other
+database, that the `n8n` role is not a superuser, the container users, that no port is published and
+that `egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n,
+sends a second signed inquiry, checks the mock server and the run log for it, and removes everything
 again. It prints how long each start took, to compare with the 180 seconds the server waits. Set
 `KEEP_IMAGE=1` to keep the built image.
 

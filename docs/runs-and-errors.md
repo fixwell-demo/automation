@@ -45,16 +45,18 @@ email does not have the shape the intake gives them.
 
 ### n8n's execution history
 
-n8n keeps its own record of executions in its database. All six workflows set successful runs not
-to be saved. Failed runs are saved, except those of the
-[nightly report](nightly-report.md#what-is-stored), which saves neither. n8n prunes them after 168
-hours, or earlier when there are more than 2,000 (`EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT` in both Compose
-files; pruning runs a little later than that).
+n8n keeps its own record of executions in its database. All six workflows set successful runs not to
+be saved. Failed runs are saved, except those of the
+[nightly report](nightly-report.md#what-is-stored), which saves neither of its scheduled runs. n8n
+prunes them after 168 hours, or earlier when there are more than 2,000 (`EXECUTIONS_DATA_MAX_AGE`
+and `EXECUTIONS_DATA_PRUNE_MAX_COUNT` in both Compose files; pruning runs a little later than that).
 
 The data of a failed execution can contain the request as received: for the intake, the inquiry in
-clear, and for the mailbox intake every mail of the batch. The instance owner can see it in the editor, which is
-not public. Runs started by hand in the editor are saved as well, also those of the nightly report,
-which then hold its access token and signed assertion.
+clear, and for the mailbox intake every mail of the batch. The instance owner can see it in the
+editor, which is not public. Runs started by hand in the editor are saved as well. The nightly
+report sets them not to be saved, but n8n 3.7.6 still writes the data of a run started from the
+editor, with the report's access token and signed assertion, and removes it about an hour later
+([Nightly report](nightly-report.md#what-is-stored)).
 
 ## Reset
 
@@ -185,20 +187,22 @@ first, with times in UTC. After the nightly reset, and until something new is re
 only the demo rows from [`db/fixtures/`](../db/fixtures), which are invented examples and not runs
 that happened.
 
-| `skill`                   | Rows read                                | `input`                                                              | `output`                                               |
-| ------------------------- | ---------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------ |
-| `n8n-ai-inquiry-triage`   | `intake_runs`                            | service type, masked name and email                                  | service type, urgency and classification source        |
-| `hubspot-crm-integration` | `intake_runs`                            | the same                                                             | contact `ok` or `failed`; deal `ok`, `failed`, skipped |
-| `slack-integration`       | `intake_runs`                            | the same                                                             | `alert posted` or `alert failed`                       |
-| `inbound-email-imap`      | `intake_runs` of `channel` `email`       | `email inquiry from` masked name and email                           | the three outputs above, separated by `;`              |
-| `workflow-error-handling` | `workflow_failures`                      | workflow name and last node                                          | the intake's own message, or `unhandled error in ...`  |
-| `google-workspace-apis`   | `daily_reports` that are `ok` or `error` | `report for <day>: <n> inquiries`, without the count after a failure | `row appended to the sheet` or `failed at <step>`      |
+| `skill`                   | Rows read                                | `input`                                                              | `output`                                                              |
+| ------------------------- | ---------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `n8n-ai-inquiry-triage`   | `intake_runs`                            | service type, masked name and email                                  | service type, urgency and classification source                       |
+| `hubspot-crm-integration` | `intake_runs`                            | the same                                                             | contact `ok` or `failed`; deal `ok`, `failed`, skipped                |
+| `slack-integration`       | `intake_runs`                            | the same                                                             | `alert posted` or `alert failed`                                      |
+| `inbound-email-imap`      | `intake_runs` of `channel` `email`       | `email inquiry from` masked name and email                           | the three outputs above, separated by `;`                             |
+| `workflow-error-handling` | `workflow_failures`                      | workflow name and last node                                          | the intake's or the report's own message, or `unhandled error in ...` |
+| `google-workspace-apis`   | `daily_reports` that are `ok` or `error` | `report for <day>: <n> inquiries`, without the count after a failure | `row appended to the sheet` or `failed at <step>`                     |
 
 The first three list website and email runs alike.
 
-`duration_ms` and `result` of an intake run or a report day are the stored values. A failure has `duration_ms` 0
-and `result` `error`. A stored error message is published only when it is the intake's own, which
-names its failed steps. Any other is replaced by `unhandled error in <last node>`.
+`duration_ms` and `result` of an intake run or a report day are the stored values. A failure has
+`duration_ms` 0 and `result` `error`. A stored error message is published only when it is one of the
+workflows' own: the intake's, which names its failed steps, or one of the report's three
+(`nightly report failed: token`, `append` or `database` after the colon). Any other is replaced by
+`unhandled error in <last node>`.
 
 With the demo data, one entry of `n8n-ai-inquiry-triage` looks like this:
 

@@ -216,11 +216,12 @@ it after a slow answer could make a second deal. A Slack answer with a success s
 The error message reads `intake completed with failures: ` followed by the step names. An email
 is not forwarded to the operations app, so the forward is neither run nor counted as failed.
 
-n8n keeps the data of failed executions and does not store successful ones. This holds for the
-whole instance: every workflow says so, and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in
-`compose.yml` is the default for any other one. Runs started by hand in the editor are still
-saved. The data of a failed execution includes the inquiry in clear. The stack prunes executions
-after 168 hours, or earlier when there are more than 2,000.
+n8n keeps the data of failed executions and does not store successful ones. The workflows say so,
+and `EXECUTIONS_DATA_SAVE_ON_SUCCESS: none` in `compose.yml` is the default for any other one. The
+exception is the [nightly report](nightly-report.md#what-is-stored), which saves neither of its
+scheduled runs. Runs started by hand in the editor are still saved; the report's are removed only
+about an hour later. The data of a failed intake execution includes the inquiry in clear. The stack
+prunes executions after 168 hours, or earlier when there are more than 2,000.
 
 A failed execution also starts the [error workflow](runs-and-errors.md#error-workflow), which
 records it and posts an alert, within the limits described there.
@@ -249,7 +250,8 @@ Known limitations:
 
 ## Credentials and outbound calls
 
-`npm run up` creates six n8n credentials from environment variables:
+`npm run up` creates these six n8n credentials from environment variables, and up to two optional
+ones:
 
 | n8n credential        | Variable               |
 | --------------------- | ---------------------- |
@@ -265,6 +267,9 @@ A seventh, the mailbox login "Fixwell mailbox", is made from `IMAP_HOST`, `IMAP_
 are optional as a group: with none of them set the credential is left out and the import says so,
 and with only some of them set it fails. Removing them later does not remove a credential that was
 already imported. The [mailbox intake](mailbox-intake.md) uses it.
+
+An eighth, "Google service account", is made only when the three Google variables are set, and is
+likewise not removed with them. The [nightly report](nightly-report.md#configuration) uses it.
 
 The workflow files contain no secrets, only references to these credentials, and workflows cannot
 read environment variables.

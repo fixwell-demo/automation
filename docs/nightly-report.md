@@ -46,12 +46,14 @@ interpret them.
 4. **`Read figures`** computes the figures and reads the three [settings](#what-is-stored) in one
    statement. **`Figures read?`** goes on only with a count and all three settings, so that no
    request is sent with an empty id.
-5. **`Sign assertion`** signs the service account's assertion.
+5. **`Sign assertion`** signs the service account's assertion. **`Assertion signed?`** goes on only
+   with a non-empty `token`, so that no request is sent without one.
 6. **`Get access token`** exchanges it for an access token. **`Token received?`** requires status
    200 and a non-empty `access_token`.
 7. **`Append row`** sends the row. **`Row appended?`** requires status 200 and
    `updates.updatedRows` equal to 1.
 8. **`Mark done`** sets the day to `ok`, with the number of inquiries and the duration.
+   **`Marked?`** ends the run only when the statement reports success.
 
 The workflow has no Code node. Its expressions and nodes run in n8n's main process, so neither the
 assertion nor the access token is handed to the task runner.
@@ -72,8 +74,9 @@ mock cannot stand in for.
 | `iat`   | now, in seconds                                |
 | `exp`   | `iat` + 300                                    |
 
-Both requests go through `egress`. Each has a timeout of 10 seconds and is tried a second time,
-a second later, only when no answer came. An answer with an error status is not retried.
+Both requests go through `egress`. Each has a timeout of 10 seconds and is tried a second time, a
+second later, only when no answer came. An answer with an error status is not retried. Neither
+request follows a redirect: a redirect counts as a failed step.
 
 The token request is a form:
 
@@ -93,21 +96,25 @@ POST http://egress:8080/google-sheets/v4/spreadsheets/<sheet id>/values/<range>:
 ```
 
 The sheet id and the range are URL-encoded. The encoding used leaves `!` as it is, so the default
-range is sent as `Daily!A%3AK`. That is valid in a URL path; it was not tried against Google.
+range is sent as `Daily!A%3AK`. That is the form Google's documentation of the append call shows; it
+was not tried against Google.
 
 A forwarding proxy in place of the mock would have to map `/google-oauth` to
 `oauth2.googleapis.com` and `/google-sheets` to `sheets.googleapis.com`. None exists.
 
 ## What is stored
 
-**n8n's execution history.** n8n saves neither successful nor failed runs of this workflow. A
-stored failed run would contain the access token and the signed assertion (observed with n8n
-3.7.6). With saving off, a failed run was observed to leave a row marked as deleted, holding the
-workflow and the trigger item but no node's output.
+**n8n's execution history.** The workflow sets successful, failed and manual runs not to be saved.
+For its scheduled runs n8n writes no node's output: a stored failed run would contain the access
+token and the signed assertion (observed with n8n 3.7.6). A failed scheduled run was observed to
+leave a row marked as deleted, holding the workflow and the trigger item only.
 
-This does not cover a run started by hand in the editor. Such a run was observed to be stored, with
-the assertion and the access token. It also claims the day, so the 23:50 run of that day then ends
-quietly, and in n8n 3.7.6 a manual run does not start the error workflow.
+**A run started from n8n's editor is different.** n8n 3.7.6 still writes its data to its database,
+the signed assertion and the access token included, and its clean-up removes it about an hour later
+(read in its code and observed in a scratch instance). The assertion is valid for five minutes and a
+Google access token for an hour. Reading it takes the owner's login or access to n8n's database.
+Such a run also claims the day, so that night's scheduled report is skipped, and in n8n 3.7.6 a
+manual run does not start the error workflow. Do not run this workflow by hand in the editor.
 
 **The day's outcome**, in `daily_reports` of the application database:
 
@@ -137,14 +144,14 @@ with the key, until it is deleted in the editor.
 Each failure ends the run in a Stop and Error node with a fixed message. A node before it keeps
 only the day and the step, so that no answer, token or assertion reaches the message.
 
-| Message                           | When                                                                                                               |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `nightly report failed: token`    | signing fails; the token request gets no answer on both tries; the answer is not 200 or holds no access token      |
-| `nightly report failed: append`   | the append request gets no answer on both tries; the answer is not 200 or does not report one appended row         |
-| `nightly report failed: database` | the claim fails or returns no plain yes or no; the figures cannot be read; a setting is missing; `Mark done` fails |
+| Message                           | When                                                                                                                                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nightly report failed: token`    | signing fails, also with the signing credential missing or unreadable; the token request gets no answer on both tries; the answer is not 200 or holds no access token (a redirect included) |
+| `nightly report failed: append`   | the append request gets no answer on both tries; the answer is not 200 or does not report one appended row (a redirect included)                                                            |
+| `nightly report failed: database` | the claim fails or returns no plain yes or no; the figures cannot be read; a setting is missing; `Mark done` does not report success                                                        |
 
-The day is marked `error` with the step, except after a failed claim or a failed `Mark done`. If
-marking fails, the run still ends in the Stop node and the day stays `pending`.
+The day is marked `error` with the step, except after a failed claim or when `Mark done` does not
+report success. If marking fails, the run still ends in the Stop node and the day stays `pending`.
 
 The [error workflow](runs-and-errors.md#error-workflow) records one row in `workflow_failures` and
 posts one alert: the workflow name `Nightly report`, the execution id, the last node (for example
@@ -152,18 +159,18 @@ posts one alert: the workflow name `Nightly report`, the execution id, the last 
 but no row is written.
 
 The public run log shows a failed day under `google-workspace-apis` as `report for <day>` with
-`failed at <step>`. In the failures view (`workflow-error-handling`) the same failure reads
-`unhandled error in Stop: <step>`.
+`failed at <step>`. The failures view (`workflow-error-handling`) shows the same failure with the
+report's own message, for example `nightly report failed: token`.
 
 A failed day keeps its claim and is not retried. A run missed while the server is down is not made
 up: that is n8n's default. In a throwaway n8n 3.7.6, a server that was down at the scheduled time
 and started again 144 seconds later did not run it, while a run 56 seconds late still ran. A
 missed night leaves no row and raises no alert.
 
-If `Mark done` fails after the row was appended, the sheet has the row, the day stays `pending`,
-and the alert says `database`. If the day's row is deleted while the report runs, the run ends
-without an error and the day can be reported again. A run cut off by its timeout of 120 seconds or
-by a restart can leave the day `pending` with no alert (not tried for this workflow).
+If `Mark done` does not succeed after the row was appended, the sheet has the row, the day stays
+`pending`, and the alert says `database`. If the day's row is deleted while the report runs, the run
+ends without an error and the day can be reported again. A run cut off by its timeout of 120 seconds
+or by a restart can leave the day `pending` with no alert (not tried).
 
 ## Limits
 
@@ -183,8 +190,10 @@ by a restart can leave the day `pending` with no alert (not tried for this workf
 - The second try follows a request that got no answer, which the sheet may have taken all the
   same: the row can then be there twice.
 - Not tried: anything against Google, including what it answers for a sheet that is not shared or
-  does not exist and how it treats the path; a forwarding proxy; a timeout or restart in the middle
-  of a report.
+  does not exist and how it treats the path; a forwarding proxy; what a workflow timeout or a
+  restart in the middle of a report leaves behind.
+- A refused connection and a timeout of the Google calls were checked by hand, not by an automated
+  test.
 
 ## Configuration
 
@@ -208,9 +217,9 @@ base64 < key.pem | tr -d '\n'
 GOOGLE_SERVICE_ACCOUNT_KEY_B64=<base64 of the key file>
 ```
 
-The value must decode to an RSA private key in PEM form. The email address must have the shape of
-one. The sheet id is 1 to 200 letters, digits, `-` or `_`. The range is at most 100 characters
-without control characters, and is checked also without the group.
+The value must decode to an RSA private key of at least 2048 bits, in PEM form. The email address
+must have the shape of one. The sheet id is 1 to 200 letters, digits, `-` or `_`. The range is at
+most 100 characters without control characters, and is checked also without the group.
 
 A range with a quoted sheet name goes in double quotes in `.env`; without them Compose cannot parse
 the file, because of the `!`:
@@ -229,12 +238,14 @@ Without the group the workflow is imported and not published, and the start prin
 ## Tests
 
 - `tests/integration/nightly-report.test.ts`: the signed assertion and both requests, the eleven
-  values, the second firing of a day, a day of zeros, the failures with their alert and what is
-  left stored, against the mock server. The committed schedule cannot be waited for, so the test
-  builds from the committed file a copy that fires every 10 seconds, differing only in id, name and
-  schedule, and removes it afterwards. The key pair is generated at run time.
-- `tests/unit/workflow-wiring.test.ts`: no Code node, the ways out of every step, the statements,
-  the request shapes, that no answer reaches a Stop node, and the save settings.
+  values, the second firing of a day, a day of zeros, a redirected token request, the failures with
+  their alert and what is left stored, against the mock server. The committed schedule cannot be
+  waited for, so the test builds from the committed file a copy that fires every 10 seconds,
+  differing only in id, name and schedule, and removes it afterwards. The key pair is generated at
+  run time.
+- `tests/unit/workflow-wiring.test.ts`: no Code node, the ways out of every step, the guards, no
+  redirects, the statements, the request shapes, that no answer reaches a Stop node, and the save
+  settings.
 - `tests/unit/build-credentials.test.ts`: the group, the checks of its values, the credential and
   the masking of the key.
 - `tests/unit/import-credentials-script.test.ts`: a failed credential import does not print the key.
@@ -244,3 +255,5 @@ Without the group the workflow is imported and not published, and the start prin
 - `tests/unit/runs-code.test.ts` and `tests/integration/runs.test.ts`: the report days in the run
   log.
 - `tests/integration/app-database.test.ts`: the two tables, the settings and the reset.
+- `npm run deploy:smoke`: without the Google variables the workflow is imported and not published,
+  and the run log holds the demo report days after a reset.

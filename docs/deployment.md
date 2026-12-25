@@ -93,6 +93,10 @@ failure handling.
 
 Real too: the application database, the error workflow, the run log and the reset.
 
+Real as well: the website form. The
+[contact form of the demo site](inquiry-intake.md#in-the-deployment) sends its inquiries to the
+webhook. The operations app is still answered by the mock.
+
 Real as well: the mailbox. The [mailbox intake](mailbox-intake.md#in-the-deployment) reads a Gmail
 mailbox of the demo, directly and not through `egress`. The [nightly report](nightly-report.md) is
 published there too.
@@ -151,6 +155,10 @@ fictional data was accepted: the Claude call, the HubSpot contact upsert and dea
 Slack message succeeded, and the mock answered for the operations app. The nightly report had not
 run there yet: outside n8n, Google accepted the service account's signed token request and the
 report sheet's heading row could be read, but no append has been tried.
+
+Later the same day the website's contact form posted to the deployment: one submission with
+made-up details was answered 202, the Claude, HubSpot and Slack calls succeeded, and the mock
+answered for the operations app ([details](inquiry-intake.md#in-the-deployment)).
 
 ### What is refused, and the limits
 

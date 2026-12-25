@@ -11,25 +11,25 @@ entries:
     runs:
   - skill: n8n-ai-inquiry-triage
     title: Inquiry intake with masking and AI classification in n8n
-    status: planned
-    url:
-    try:
+    status: live
+    url: https://site.fixwelldemo.com/contact/
+    try: 'Submit the contact form of the demo site with made-up details. Then open the run log, where a masked line shows the classification, such as "classified cleaning, routine (model)". Your name and email address are stored as a contact in the demo''s HubSpot account and shown masked in Slack and the run log, your text is sent to the Claude API, and at most 60 website inquiries are accepted an hour.'
     source: workflows/inquiry-intake.json
     tests: tests/integration/intake-pipeline.test.ts
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage
   - skill: hubspot-crm-integration
     title: HubSpot contacts and deals created from inquiries
-    status: planned
-    url:
-    try:
+    status: live
+    url: https://site.fixwelldemo.com/contact/
+    try: 'Submit the contact form of the demo site with made-up details. The HubSpot account is not public, so open the run log, where the line for your inquiry reads "contact ok, deal ok". Your name and email address are stored as a contact in the demo''s HubSpot account and shown masked in Slack and the run log, your text is sent to the Claude API, and at most 60 website inquiries are accepted an hour.'
     source: workflows/inquiry-intake.json
     tests: tests/integration/intake-pipeline.test.ts
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=hubspot-crm-integration
   - skill: slack-integration
     title: Slack alerts with action buttons
-    status: planned
-    url:
-    try:
+    status: live
+    url: https://site.fixwelldemo.com/contact/
+    try: 'Submit the contact form of the demo site with made-up details. The Slack workspace is not public, so open the run log, where the line for your inquiry reads "alert posted". Your name and email address are stored as a contact in the demo''s HubSpot account and shown masked in Slack and the run log, your text is sent to the Claude API, and at most 60 website inquiries are accepted an hour.'
     source: workflows/inquiry-intake.json
     tests: tests/integration/intake-pipeline.test.ts
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=slack-integration

@@ -331,6 +331,40 @@ At every start `scripts/n8n/settings.cjs` writes the value into the table `app_s
 Any other value stops the start. Without the setting, or when it cannot be read, the alert is sent
 without the button and the execution does not fail.
 
+## In the deployment
+
+The [contact form of the demo site](https://site.fixwelldemo.com/contact/), from the
+[website repository](https://github.com/fixwell-demo/website), sends each submission as a signed
+`inquiry.created` event to `https://flows.fixwelldemo.com/webhook/inquiry`. The website also sends
+about three demo inquiries with made-up data whenever its container starts and after its nightly
+reset.
+
+**Before you submit the form:**
+
+- Use made-up details. The form says "This is a demo site. Please do not enter real personal data."
+- The name and email address you enter are stored as a contact in the demo's HubSpot account. They
+  are shown masked in Slack and in the public run log.
+- The text is sent to the Claude API.
+- At most 60 website inquiries are accepted an hour; after that the automation answers 429.
+
+The HubSpot account and the Slack workspace are not public: a visitor sees the effect in the run
+log. The Slack alert has an Acknowledge button, whose handling is still planned, and an Open deal
+button, which opens the deal in the HubSpot account.
+
+On 2026-12-25 one inquiry with made-up details was submitted through the form in a browser. The
+site showed "Thank you. Your request has been received." and the website's delivery log recorded
+`202 Accepted`. Within seconds the proxy logged 200 for the Claude call, 200 for the HubSpot
+contact upsert, 201 for the deal creation, 200 for the Slack message and 202 from the mock for the
+operations app. The
+[public run log](https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage) then
+listed `cleaning inquiry from Tomas B. (t***@example.com)` with
+`classified cleaning, routine (model)`, result `ok`. The same run log under
+[`hubspot-crm-integration`](https://flows.fixwelldemo.com/webhook/runs?skill=hubspot-crm-integration)
+showed `contact ok, deal ok`, and under
+[`slack-integration`](https://flows.fixwelldemo.com/webhook/runs?skill=slack-integration)
+`alert posted`. Three of the website's demo inquiries arrived the same day and were processed the
+same way.
+
 ## Trying it locally
 
 Set up `.env` as described in the [README](../README.md#running-it-locally), then start the

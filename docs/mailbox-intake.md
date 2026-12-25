@@ -5,7 +5,8 @@
 The workflow in `workflows/mailbox-intake.json` reads a mailbox over IMAP and hands each email
 that looks like an inquiry to the [inquiry intake](inquiry-intake.md), which classifies it with
 Claude, writes a HubSpot contact and deal, posts a Slack alert and records the run. It is built
-and runs in the local and test stacks against a local mail server. The deployment has no mailbox.
+and runs in the local and test stacks against a local mail server. The deployment reads
+[a Gmail mailbox of the demo](#in-the-deployment).
 
 1. **`Mail`** (the IMAP trigger) takes every unread mail of `INBOX` that is smaller than
    2,000,000 bytes, and marks it read. That includes mail that was already unread in the mailbox
@@ -277,8 +278,8 @@ limited to 768 MiB; whether such a batch fits was not measured. Within a fetched
 
 ## Before a real mailbox is connected
 
-The intake depends on how the mail server behaves. None of the following was tried against a real
-mail server.
+The intake depends on how the mail server behaves. Check the following on the server you connect.
+What was tried on the deployment's mailbox is listed [below](#in-the-deployment).
 
 - **The size search.** The server must honour the search for mails smaller than 2,000,000 bytes.
 - **A limit on header size.** n8n 3.7.6 unfolds a mail's headers before the mail is marked read
@@ -341,9 +342,45 @@ Use a dedicated, empty mailbox. When the workflow is first published, every unre
 2,000,000 bytes that n8n can read is taken and marked read, also the mail already in it. At most
 about 20 an hour are processed, and the rest are never processed.
 
-`deploy/compose.yml` defines no mail server, and no mailbox is configured. The project's network
-is not declared internal, so Docker by default allows the connection to an outside server; whether
-the server does has not been tried.
+The deployment has a mailbox configured: a Gmail mailbox of the demo, read over IMAP
+(`imap.gmail.com`, port 993, TLS) with an app password, for which Gmail requires 2-step
+verification on the account. The start imports the mail credential and publishes six workflows,
+the mailbox intake among them.
+
+**The mailbox is not a dedicated one**: the account also receives notifications from services. A
+filter in the mailbox marks as read, on arrival, every message that is not addressed to a dedicated
+address, a plus-address of the account. The workflow takes unread mail only, so only mail sent to
+that address is taken. The filter was also applied to the mail already there, so the mailbox had no
+unread mail when the workflow was first published. The dedicated address is not published.
+
+**Do not give the address to anyone who should not end up in the CRM.** Whoever writes to it gets
+their real address and name stored as a contact in the demo's HubSpot account. They are masked in
+the logs, in Slack and in the run log, as for form inquiries.
+
+`deploy/compose.yml` defines no mail server. Checked from the server before publishing: the login
+with the stored values works, the inbox opens, and the server accepts the search the trigger uses
+(`UNSEEN SMALLER 2000000`), which returned no unread mail.
+
+On 2026-12-25 one inquiry with fictional data was sent to the dedicated address, from an address at
+the demo's own domain, through the mail provider. Within about 45 seconds the proxy logged 200 for
+the Claude call, 200 for the HubSpot contact upsert, 201 for the deal creation and 200 for the
+Slack message, and no call to the operations app. The
+[public run log](https://flows.fixwelldemo.com/webhook/runs?skill=inbound-email-imap) then listed
+`email inquiry from Priya N. (p***@***)` with
+`classified electrical, soon (model); contact ok, deal ok; alert posted`, result `ok`, duration
+about 5.5 seconds.
+
+Not tried in the deployment:
+
+- a lost mail connection and its alert;
+- the hourly cap of 20;
+- a mail over the size limit;
+- a deeply nested mail;
+- a very large header;
+- several mails arriving together;
+- what a redeploy does while unread mail is waiting.
+
+The server's own limits on header size and nesting were not looked up.
 
 Removing the variables later unpublishes the workflow at the next start. The stored credential
 stays in n8n until it is deleted in the editor.

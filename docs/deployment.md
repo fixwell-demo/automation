@@ -93,16 +93,16 @@ failure handling.
 
 Real too: the application database, the error workflow, the run log and the reset.
 
-Not connected: no mailbox. The [mailbox intake](mailbox-intake.md) is in the image and is not
-published. No Google account or sheet: the [nightly report](nightly-report.md) is in the image too,
-and is published only when its variables are set.
+Real as well: the mailbox. The [mailbox intake](mailbox-intake.md#in-the-deployment) reads a Gmail
+mailbox of the demo, directly and not through `egress`. The [nightly report](nightly-report.md) is
+published there too.
 
 Mocked by default: the Claude API, HubSpot, Slack, the operations app and Google's token and
 Sheets APIs are answered by the bundled mock server (`mock`) on the project's private network,
 with fixed answers. A service named in `EGRESS_LIVE` reaches its real host instead
-([Outside calls](#outside-calls)). With `EGRESS_LIVE` empty, no real account is used and no inquiry
-leaves the machine. The mock keeps the last 200 requests it received, with their headers and
-bodies, in memory only. For an inquiry it therefore holds the sender's name, email address and
+([Outside calls](#outside-calls)). With `EGRESS_LIVE` empty, none of these services' real accounts
+is used and no inquiry is sent to them. The mock keeps the last 200 requests it received, with their
+headers and bodies, in memory only. For an inquiry it therefore holds the sender's name, email address and
 message in clear. In the deployment only `egress` can reach it, and `egress` passes none of its
 control API.
 
@@ -277,12 +277,13 @@ optional as a group, with `IMAP_PORT` (default `993`) and `IMAP_SECURE` (default
 none of the three set, no mailbox credential is made. With only some of them set, or with a port
 or a flag that cannot be read, `automation` does not start. With the three set, the
 [mailbox intake](mailbox-intake.md) is published, to read that mailbox. The deployment has no
-mail server of its own, and a real one has
-[not been tried](mailbox-intake.md#in-the-deployment).
+mail server of its own; there the three are set, for a
+[Gmail mailbox of the demo](mailbox-intake.md#in-the-deployment).
 
 Use a dedicated, empty mailbox. When the workflow is first published, every unread mail under
 2,000,000 bytes that n8n can read is taken and marked read, also the mail already in it. At most
-about 20 an hour are processed, and the rest are never processed. Check
+about 20 an hour are processed, and the rest are never processed. The deployment's mailbox is not
+dedicated; a filter in it [stands in for that](mailbox-intake.md#in-the-deployment). Check
 [what the mail server has to guarantee](mailbox-intake.md#before-a-real-mailbox-is-connected)
 first.
 
@@ -384,8 +385,9 @@ The reset does not clear:
   because the older version has no `reset` service. A left-over intake accepts inquiries and then
   fails, because the `egress` service is gone. Unpublish these workflows by hand in the editor.
 - A rollback to an image without the mailbox intake leaves that workflow as it is in the
-  database. Without mailbox variables it is not published, and stays so. Had a mailbox been
-  configured, it would stay published and keep marking mail read, while the older inquiry intake
+  database. Without mailbox variables it is not published, and stays so. With a mailbox
+  configured, as in the deployment now, it would stay published and keep marking mail read, while
+  the older inquiry intake
   has no trigger for its calls: each call fails to start, the mails are lost, and each batch gives
   one failure row and one alert. The older image accepts the newer database schema. Unpublish the
   mailbox workflow in the editor before such a rollback.

@@ -27,7 +27,7 @@ each part.
 | HubSpot contacts and deals created from inquiries              | deployed; one test inquiry upserted a contact and created a deal in HubSpot                                                   |
 | Slack alerts with action buttons                               | alert with buttons deployed, one posted to Slack; handling the Acknowledge action is planned                                  |
 | Google Sheets and Gmail steps                                  | nightly Sheets report deployed, first nightly run not seen yet; key and sheet access checked outside n8n; Gmail steps planned |
-| Inbound email processed over IMAP                              | built, tested locally against a local mail server and mocks; no mailbox in the deployment                                     |
+| Inbound email processed over IMAP                              | deployed and connected to a mailbox of the demo; one test mail processed                                                      |
 | Sending domain with SPF, DKIM and DMARC                        | records published for the demo domain and checked by the script                                                               |
 | Error workflow, retries and a tested failure path              | deployed; tested locally against mocks                                                                                        |
 | Public run log with masked values                              | live at flows.fixwelldemo.com                                                                                                 |
@@ -50,7 +50,7 @@ operations app. Locally, the mock server answers for all of these services.
 
 A second workflow reads a mailbox over IMAP and hands each inquiry to the same pipeline, without
 the forward to the operations app. Locally a mail server in the stack stands in for the mailbox.
-The deployment has none.
+The deployment reads a Gmail mailbox of the demo.
 [What is taken from a mail, what is skipped and the limits](docs/mailbox-intake.md).
 
 ## Nightly report

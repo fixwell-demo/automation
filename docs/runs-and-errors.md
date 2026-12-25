@@ -127,10 +127,11 @@ shows `Mailbox intake: unknown` and `unhandled error in unknown`. A mailbox that
 reached when the workflow is published raised no alert when tried.
 
 A mail that the mailbox intake cannot record, or cannot hand to the pipeline, fails its execution.
-There is one row for the batch, unless the database that would hold it is what fails (the alert
-is still posted): `Mailbox intake`, the last node `Stop: mail not processed` and the
-message `mail could not be recorded or handed over`. The public run log shows
-`unhandled error in Stop: mail not processed`.
+There is one alert and one row for the batch. When the application database is down or its
+credential is missing, the alert is still posted but no row is written, as the error workflow
+writes through the same credential to the same database. The row reads `Mailbox intake`, the last
+node `Stop: mail not processed` and the message `mail could not be recorded or handed over`. The
+public run log shows `unhandled error in Stop: mail not processed`.
 
 Limits:
 

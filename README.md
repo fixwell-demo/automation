@@ -176,7 +176,7 @@ It runs three layers in order:
   server. The gate and pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed
   events and check the answers and what the mock server received.
 
-The integration run needs Docker and takes a few minutes once the images are downloaded.
+The integration run needs Docker and takes about ten minutes once the images are downloaded.
 It uses a fixed project name and fixed ports, so run one at a time; a run that was
 interrupted is cleaned up by the next run.
 Set `KEEP_STACK=1` to keep the test stack running after a run whose startup succeeded. It

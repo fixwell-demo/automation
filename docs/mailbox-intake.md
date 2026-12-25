@@ -24,12 +24,15 @@ and runs in the local and test stacks against a local mail server. The deploymen
 5. **`Inquiry?`** drops the skipped ones.
 6. **`Record event id`** records the mail in the application database, unless it is already known
    or the [hourly cap](#hourly-cap) is reached.
-7. **`Accepted?`** continues only with a mail that was newly recorded.
-8. **`Hand over`** keeps the inquiry and the time the mail reached the workflow.
-9. **`Run the pipeline`** calls the inquiry intake, once for each mail.
-10. **`Stop: mail not processed`** fails the execution when `Record event id` or
-    `Run the pipeline` failed for a mail, or when a mail leaves `Record event id` without a true or
-    false result. It runs after the accepted mails of the batch were handed over.
+7. **`Accepted?`** continues to `Hand over` only with a mail that was newly recorded.
+8. **`Known or over the cap?`** takes the others. A duplicate or a mail over the cap ends here,
+   quietly. A mail that left `Record event id` without a true or false result goes on to
+   `Stop: mail not processed`.
+9. **`Hand over`** keeps the inquiry and the time the mail reached the workflow.
+10. **`Run the pipeline`** calls the inquiry intake, once for each mail.
+11. **`Stop: mail not processed`** fails the execution when `Record event id` or
+    `Run the pipeline` failed for a mail, or `Known or over the cap?` found no true or false
+    result. It runs after the accepted mails of the batch were handed over.
 
 ## What is taken from a mail
 
@@ -43,9 +46,12 @@ and runs in the local and test stacks against a local mail server. The deploymen
 | Headers    | `Auto-Submitted`, `Precedence` and `List-Id`, the first 100 characters of each | to skip automatic and list mail           |
 
 The address is the angle-bracket group that ends the first mailbox of `From`, or, without such a
-group, that mailbox as a whole. A comment in round brackets may follow either, as in
-`Dana Reyes <dana@example.com> (sent from phone)` or `dana@example.com (Dana Reyes)`. It must be at most 254 characters and pass the same rule as the
-address of a website inquiry ([step 3 of the intake](inquiry-intake.md#the-steps)).
+group, that mailbox as a whole. Comments in round brackets may follow either. The comment's text
+becomes the name in `dana@example.com (Dana Reyes)`, and in `<dana@example.com> (Dana Reyes)`,
+where nothing stands before the address. It is ignored after a display name, as in
+`Dana Reyes <dana@example.com> (sent from phone)`. It must be at most 254 characters and pass the
+same rule as the address of a website inquiry ([step 3 of the
+intake](inquiry-intake.md#the-steps)).
 
 The name comes from the display name: parts in round or square brackets are dropped,
 words without a letter are dropped, `Last, First` is turned round, characters that do not belong
@@ -102,18 +108,18 @@ legitimate mail in the same hour is dropped.
 n8n marks a mail as read before the workflow runs. A mail whose processing fails is not fetched
 again. Nothing moves it or marks it unread. These are the known ways to lose one:
 
-| What happens                                                                                                | Announced                                                                                     |
-| ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| the mailbox workflow's execution fails, for example without a task runner                                   | yes, by the [error workflow](runs-and-errors.md#error-workflow); the whole batch can be lost  |
-| on a slow server, the first batch after a start finds no task runner within 20 seconds (inferred, not seen) | yes, one failure and one alert                                                                |
-| the database statement of `Record event id` fails, or the node gives no result at all                       | yes, one alert for the batch under `Mailbox intake`, and one failure row if it can be written |
-| the call to the pipeline does not start, as with an unpublished or missing pipeline                         | yes, one failure and one alert for the batch; the id is already recorded                      |
-| the call to the pipeline is refused because the caller is not listed                                        | no                                                                                            |
-| fetching a mail's text fails while the connection survives: n8n gives an empty text                         | no; skipped as empty                                                                          |
-| `Small enough?` cannot check the mail                                                                       | no                                                                                            |
-| the pipeline starts and then fails with an error                                                            | yes, once, under `Inquiry intake`                                                             |
-| the mailbox workflow (300 seconds) or the pipeline (180 seconds) is cancelled by its execution timeout      | possibly not, see the [error workflow's limits](runs-and-errors.md#error-workflow)            |
-| n8n stops between marking the mail read and finishing the pipeline                                          | not by these workflows as far as is known; this was not tried                                 |
+| What happens                                                                                                | Announced                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the mailbox workflow's execution fails, for example without a task runner                                   | yes, by the [error workflow](runs-and-errors.md#error-workflow); the whole batch can be lost                                                      |
+| on a slow server, the first batch after a start finds no task runner within 20 seconds (inferred, not seen) | yes, one failure and one alert                                                                                                                    |
+| the database statement of `Record event id` fails, or the node gives no result at all                       | yes, one alert for the batch under `Mailbox intake`; one failure row, but none when the application database is down or its credential is missing |
+| the call to the pipeline does not start, as with an unpublished or missing pipeline                         | yes, one failure and one alert for the batch; the id is already recorded                                                                          |
+| the call to the pipeline is refused because the caller is not listed                                        | no                                                                                                                                                |
+| fetching a mail's text fails while the connection survives: n8n gives an empty text                         | no; skipped as empty                                                                                                                              |
+| `Small enough?` cannot check the mail                                                                       | no                                                                                                                                                |
+| the pipeline starts and then fails with an error                                                            | yes, once, under `Inquiry intake`                                                                                                                 |
+| the mailbox workflow (300 seconds) or the pipeline (180 seconds) is cancelled by its execution timeout      | possibly not, see the [error workflow's limits](runs-and-errors.md#error-workflow)                                                                |
+| n8n stops between marking the mail read and finishing the pipeline                                          | not by these workflows as far as is known; this was not tried                                                                                     |
 
 A mail over the cap is also marked read and not processed.
 
@@ -356,7 +362,8 @@ stays in n8n until it is deleted in the editor.
 - `tests/integration/mail-server.test.ts`: the local mail server takes and lists mail, asks for a
   password and is reached by n8n.
 - `tests/integration/mailbox-intake.test.ts`: processed, duplicate, skipped and failing mail, a
-  large mail left unread, an unavailable table, a display name with a bracketed part, the public
-  run log, the cap, also crossed inside one batch, and an outage of the mail server.
+  large mail left unread, an unavailable table, a missing database credential, a batch in which one
+  mail cannot be recorded, a display name with a bracketed part, the public run log, the cap, also
+  crossed inside one batch, and an outage of the mail server.
 - `npm run deploy:smoke` starts the deployment's Compose file without a mailbox and checks that
   the mailbox workflow is imported and not active.

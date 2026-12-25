@@ -251,7 +251,8 @@ describe('SPF records', () => {
     );
     expect(failures(findings)).toEqual([]);
     expect(codes(findings).filter((c) => c === 'spf-macro-not-evaluated')).toHaveLength(2);
-    expect(findings.find((f) => f.code === 'spf-lookups-within-limit')?.message).toContain('2 ');
+    // What the included name costs is not known.
+    expect(codes(findings)).not.toContain('spf-lookups-within-limit');
     expect(asked.filter((name) => name.includes('%'))).toEqual([]);
   });
 
@@ -333,7 +334,7 @@ describe('SPF include chains', () => {
     expect(failures(findings)).toEqual([]);
   });
 
-  it.each(['-', '~', '?'])(
+  it.each(['-', '~'])(
     'only warns about +all behind %sinclude, which authorises nobody',
     async (qualifier) => {
       const findings = await spf(`v=spf1 ${qualifier}include:_all.example.net -all`, {
@@ -343,6 +344,149 @@ describe('SPF include chains', () => {
       expect(codes(findings)).toContain('spf-include-matches-all');
     },
   );
+
+  const everyone = { '_all.example.net': ['v=spf1 +all'] };
+
+  it.each([
+    ['v=spf1 ?include:_all.example.net -all', everyone],
+    ['v=spf1 ?include:_all.example.net ~all', everyone],
+    ['v=spf1 ?include:_all.example.net', everyone],
+    [
+      'v=spf1 ?include:_a.example.net -all',
+      { ...everyone, '_a.example.net': ['v=spf1 redirect=_all.example.net'] },
+    ],
+    [
+      'v=spf1 ?include:_a.example.net -all',
+      { ...everyone, '_a.example.net': ['v=spf1 include:_all.example.net -all'] },
+    ],
+    [
+      'v=spf1 redirect=_a.example.net',
+      { ...everyone, '_a.example.net': ['v=spf1 ?include:_all.example.net -all'] },
+    ],
+  ])('judges %j like ?all', async (record, zone) => {
+    const findings = await spf(record, zone);
+    expect(failures(findings)).toEqual(['spf-neutral-all']);
+    expect(codes(findings)).not.toContain('spf-all-fail');
+    expect(codes(findings)).not.toContain('spf-softfail');
+  });
+
+  it.each([
+    ['~', 'spf-softfail', 'softfails, as with ~all'],
+    ['-', 'spf-all-fail', 'fails, as with -all'],
+  ])('says what %sinclude of a match-all record does to every host', async (q, code, text) => {
+    const findings = await spf(`v=spf1 ${q}include:_all.example.net -all`, everyone);
+    const own = findings.filter((f) => f.check === 'spf' && f.name === DOMAIN);
+    expect(codes(own).filter((c) => c !== 'spf-lookups-within-limit')).toEqual([code]);
+    expect(own[0]?.message).toContain(text);
+    expect(failures(findings)).toEqual([]);
+  });
+
+  it('makes no claim about -all behind an include that passes every host', async () => {
+    const findings = await spf('v=spf1 include:_all.example.net -all', everyone);
+    expect(failures(findings)).toEqual(['spf-pass-all']);
+    expect(codes(findings)).not.toContain('spf-all-fail');
+  });
+
+  it.each([
+    // The included record answers neutral, which does not match: -all is still reached.
+    ['v=spf1 include:_a.example.net -all', 'v=spf1 ?include:_all.example.net -all'],
+    // An earlier term already matches every host.
+    ['v=spf1 -include:_all.example.net ?include:_all.example.net -all', 'v=spf1 -all'],
+  ])('finds no neutral verdict in %j', async (record, other) => {
+    const findings = await spf(record, { ...everyone, '_a.example.net': [other] });
+    expect(codes(findings)).not.toContain('spf-neutral-all');
+    expect(codes(findings)).toContain('spf-all-fail');
+  });
+
+  it('cannot judge a deciding redirect that has a macro', async () => {
+    const findings = await spf('v=spf1 redirect=%{d}._spf.example.net');
+    expect(codes(findings)).toEqual(expect.arrayContaining(['spf-redirect-macro']));
+    expect(failures(findings)).toEqual(['spf-redirect-macro']);
+    expect(findings.filter((f) => f.check === 'spf' && f.level === 'pass')).toEqual([]);
+    expect(findings.find((f) => f.code === 'spf-redirect-macro')?.message).toContain('macro');
+  });
+
+  it('only warns about a macro in a redirect inside an include', async () => {
+    const findings = await check({
+      '_spf.example.net': ['v=spf1 redirect=%{d}._spf.example.net'],
+    });
+    expect(failures(findings)).toEqual([]);
+    expect(codes(findings)).toContain('spf-macro-not-evaluated');
+  });
+
+  it('only notes a redirect with a macro that all disables', async () => {
+    const findings = await spf('v=spf1 -all redirect=%{d}._spf.example.net');
+    expect(failures(findings)).toEqual([]);
+    expect(codes(findings)).toContain('spf-lookups-within-limit');
+  });
+
+  it.each([
+    'v=spf1 include:%{d}.example.net -all',
+    'v=spf1 include:localhost -all',
+    'v=spf1 ipv4:192.0.2.1 -all',
+    'v=spf1 exp=a.example.net exp=b.example.net -all',
+  ])('claims no lookup count for %j', async (record) => {
+    expect(codes(await spf(record))).not.toContain('spf-lookups-within-limit');
+  });
+
+  it('still counts a mechanism whose macro is not followed', async () => {
+    const findings = await spf('v=spf1 exists:%{ir}.example.net -all');
+    const count = findings.find((f) => f.code === 'spf-lookups-within-limit');
+    expect(count?.message).toBe('1 of 10 DNS lookups used');
+  });
+
+  it('still fails too many lookups when the count is not exact', async () => {
+    const terms = 'a:h.example.net '.repeat(11);
+    const findings = await spf(`v=spf1 ${terms}include:%{d}.example.net -all`);
+    expect(failures(findings)).toEqual(['spf-too-many-lookups']);
+  });
+
+  it.each(['-', '~', '?'])(
+    'does not count %sinclude as authorising the expected provider',
+    async (qualifier) => {
+      const findings = await spf(
+        `v=spf1 ${qualifier}include:_spf.example.net -all`,
+        {},
+        { spfIncludes: ['_spf.example.net'] },
+      );
+      expect(failures(findings)).toEqual(['spf-include-not-authorised']);
+      const failure = findings.find((f) => f.code === 'spf-include-not-authorised');
+      expect(failure?.message).toContain('not authorised');
+    },
+  );
+
+  it('asks for a pass at every include on the way to the expected one', async () => {
+    const zone = { '_a.example.net': ['v=spf1 include:_spf.example.net -all'] };
+    const options = { spfIncludes: ['_spf.example.net'] };
+    const behind = await spf('v=spf1 ~include:_a.example.net -all', zone, options);
+    expect(failures(behind)).toEqual(['spf-include-not-authorised']);
+    const both = await spf(
+      'v=spf1 ~include:_a.example.net +include:_spf.example.net -all',
+      zone,
+      options,
+    );
+    expect(codes(both)).toContain('spf-include-found');
+    expect(failures(both)).toEqual([]);
+  });
+
+  it.each([
+    ['an include that is not a DNS name', `v=spf1 include:${'a'.repeat(64)}.example.net -all`],
+    ['a name with several records', 'v=spf1 include:_two.example.net -all'],
+  ])('claims neither a count nor a missing include past %s', async (_case, record) => {
+    const findings = await spf(
+      record,
+      { '_two.example.net': ['v=spf1 -all', 'v=spf1 ~all'] },
+      { spfIncludes: ['_x.example.net'] },
+    );
+    expect(codes(findings)).not.toContain('spf-lookups-within-limit');
+    expect(codes(findings)).not.toContain('spf-include-missing');
+  });
+
+  it('claims no missing include past the depth limit', async () => {
+    const findings = await check(chain(11), { spfIncludes: ['_x.example.net'] });
+    expect(codes(findings)).toContain('spf-include-too-deep');
+    expect(codes(findings)).not.toContain('spf-include-missing');
+  });
 
   it('carries the include qualifier down the chain', async () => {
     const findings = await spf('v=spf1 -include:_a.example.net -all', {
@@ -374,9 +518,10 @@ describe('SPF include chains', () => {
 
   it('claims no missing include after stopping at twenty lookups', async () => {
     const terms = 'a:h.example.net '.repeat(20);
+    // The expected include is one level below the record that is not read.
     const findings = await spf(
-      `v=spf1 ${terms}include:_spf.example.net -all`,
-      {},
+      `v=spf1 ${terms}include:_w.example.net -all`,
+      { '_w.example.net': ['v=spf1 include:_spf.example.net -all'] },
       { spfIncludes: ['_spf.example.net'] },
     );
     expect(codes(findings)).toContain('spf-too-many-lookups');
@@ -736,22 +881,129 @@ describe('DMARC records', () => {
     },
   );
 
-  const atSubdomain = (record: string) =>
+  const atSubdomain = (record: string, zone: Zone = {}, asked: string[] = []) =>
     check(
-      { '_dmarc.mail.example.com': [record], 'mail.example.com': ['v=spf1 -all'] },
+      { '_dmarc.mail.example.com': [record], 'mail.example.com': ['v=spf1 -all'], ...zone },
       { domain: 'mail.example.com', noDkim: true, dkimSelectors: [] },
+      asked,
     );
 
-  it.each(['sp=none', 'sp=quarantine', 'np=none'])(
-    'only warns about %s on the record of a subdomain',
+  const parent = { '_dmarc.example.com': ['v=DMARC1; p=reject'] };
+
+  it.each(['sp=none', 'np=none'])(
+    'only warns about %s below a parent that publishes a record',
     async (tag) => {
-      const record = `v=DMARC1; p=reject; ${tag}; ${rua}`;
-      const findings = await atSubdomain(record);
+      const findings = await atSubdomain(`v=DMARC1; p=reject; ${tag}; ${rua}`, parent);
       expect(failures(findings)).toEqual([]);
       const ignored = findings.find((f) => f.code === 'dmarc-subdomain-policy-ignored');
       expect(ignored?.message).toContain('ignore');
+      expect(ignored?.message).toContain('example.com publishes');
     },
   );
+
+  it.each([
+    ['sp=none', 'dmarc-subdomain-policy-weak'],
+    ['np=none', 'dmarc-nonexistent-policy-weak'],
+  ])('fails %s on three labels when no parent publishes a record', async (tag, code) => {
+    const domain = 'example.co.uk';
+    const asked: string[] = [];
+    const findings = await check(
+      { [`_dmarc.${domain}`]: [`v=DMARC1; p=reject; ${tag}; ${rua}`] },
+      { domain },
+      asked,
+    );
+    const failed = findings.filter((f) => f.check === 'dmarc' && f.level === 'fail');
+    expect(codes(failed)).toEqual([code]);
+    expect(failed[0]?.message).toContain('no parent domain publishes a record');
+    expect(asked.filter((n) => n.startsWith('_dmarc.'))).toEqual([
+      '_dmarc.example.co.uk',
+      '_dmarc.co.uk',
+      '_dmarc.uk',
+    ]);
+  });
+
+  it.each([
+    ['two records', ['v=DMARC1; p=reject', 'v=DMARC1; p=none']],
+    ['a record that does not start with v', [' v=DMARC1; p=reject']],
+  ])('does not count %s at the parent', async (_case, records) => {
+    const findings = await atSubdomain(`v=DMARC1; p=reject; sp=none; ${rua}`, {
+      '_dmarc.example.com': records,
+    });
+    expect(failures(findings)).toEqual(['dmarc-subdomain-policy-weak']);
+  });
+
+  it('says unknown when a parent cannot be asked', async () => {
+    const findings = await atSubdomain(`v=DMARC1; p=reject; sp=none; ${rua}`, {
+      '_dmarc.example.com': { status: 'error', reason: 'ESERVFAIL' },
+    });
+    expect(failures(findings)).toEqual(['lookup-failed']);
+    expect(codes(findings)).not.toContain('dmarc-subdomain-policy-ignored');
+    expect(summarise(findings).incomplete).toBe(true);
+  });
+
+  it.each(['psd=y', 'psd=n'])('judges sp on a record with %s without asking', async (psd) => {
+    const asked: string[] = [];
+    const findings = await atSubdomain(
+      `v=DMARC1; p=reject; sp=none; ${psd}; ${rua}`,
+      parent,
+      asked,
+    );
+    expect(failures(findings)).toEqual(['dmarc-subdomain-policy-weak']);
+    expect(asked).not.toContain('_dmarc.example.com');
+  });
+
+  it('applies sp directly below a public suffix', async () => {
+    const findings = await atSubdomain(`v=DMARC1; p=reject; sp=none; ${rua}`, {
+      '_dmarc.example.com': ['v=DMARC1; p=reject; psd=y'],
+    });
+    expect(failures(findings)).toEqual(['dmarc-subdomain-policy-weak']);
+    const failed = findings.find((f) => f.code === 'dmarc-subdomain-policy-weak');
+    expect(failed?.message).toContain('public suffix');
+  });
+
+  it('stops the walk at a parent that says it is the organisational domain', async () => {
+    const asked: string[] = [];
+    const findings = await atSubdomain(
+      `v=DMARC1; p=reject; sp=none; ${rua}`,
+      { '_dmarc.example.com': ['v=DMARC1; p=reject; psd=n'] },
+      asked,
+    );
+    expect(codes(findings)).toContain('dmarc-subdomain-policy-ignored');
+    expect(asked).not.toContain('_dmarc.com');
+  });
+
+  it('ignores sp further below a public suffix', async () => {
+    const domain = 'a.mail.example.com';
+    const findings = await check(
+      {
+        [`_dmarc.${domain}`]: [`v=DMARC1; p=reject; sp=none; ${rua}`],
+        '_dmarc.example.com': ['v=DMARC1; p=reject; psd=y'],
+      },
+      { domain },
+    );
+    const ignored = findings.find((f) => f.code === 'dmarc-subdomain-policy-ignored');
+    expect(ignored?.message).toContain('mail.example.com');
+  });
+
+  it('asks no parent when nothing is weaker than required', async () => {
+    const asked: string[] = [];
+    await atSubdomain(`v=DMARC1; p=reject; sp=quarantine; ${rua}`, {}, asked);
+    expect(asked).not.toContain('_dmarc.example.com');
+  });
+
+  it('asks at most seven parents, as the tree walk does', async () => {
+    const labels = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'mail', 'example', 'com'];
+    const domain = labels.join('.');
+    const asked: string[] = [];
+    await check(
+      { [`_dmarc.${domain}`]: [`v=DMARC1; p=reject; sp=none; ${rua}`] },
+      { domain },
+      asked,
+    );
+    expect(asked.filter((n) => n.startsWith('_dmarc.'))).toEqual(
+      [13, 7, 6, 5, 4, 3, 2, 1].map((n) => `_dmarc.${labels.slice(-n).join('.')}`),
+    );
+  });
 
   it('keeps an invalid sp on a subdomain a failure', async () => {
     const findings = await atSubdomain(`v=DMARC1; p=reject; sp=bogus; ${rua}`);
@@ -820,6 +1072,15 @@ describe('DMARC records', () => {
     expect(warning?.name).toBe(authorisation);
     expect(warning?.message).toContain('last two labels');
   });
+
+  it.each([[' v=DMARC1'], ['v=DMARC2'], ['something else']])(
+    'does not take %j as an authorisation, and says a record is there',
+    async (record) => {
+      const findings = await dmarc(external, { [authorisation]: [record] });
+      const warning = findings.find((f) => f.code === 'dmarc-external-report-not-authorised');
+      expect(warning?.message).toContain('does not start with v=DMARC1');
+    },
+  );
 
   it('accepts an authorisation record', async () => {
     const findings = await dmarc(external, { [authorisation]: ['v=DMARC1'] });
@@ -914,6 +1175,21 @@ describe('the deadline', () => {
       'dmarc-policy-ok',
     ]);
     expect(findings[0]?.name).toBe('_spf.example.net');
+  });
+});
+
+describe('the deadline guard', () => {
+  it('starts no lookup after the deadline', async () => {
+    const asked: string[] = [];
+    const answer = lookupIn(zoneWith(), asked);
+    // The first answer is there at once, but only after the deadline has gone by.
+    const late: Lookup = (name, type) => {
+      const until = performance.now() + 40;
+      while (performance.now() < until);
+      return answer(name, type);
+    };
+    await checkMailDns({ domain: DOMAIN, dkimSelectors: [SELECTOR], deadlineMs: 20 }, late);
+    expect(asked).toEqual([DOMAIN]);
   });
 });
 

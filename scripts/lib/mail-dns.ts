@@ -24,6 +24,7 @@ export const FINDING_CODES = {
   'spf-ignored-terms': 'warn',
   'spf-ptr': 'warn',
   'spf-macro-not-evaluated': 'warn',
+  'spf-redirect-macro': 'fail',
   'spf-invalid-target': 'fail',
   'spf-target-not-a-name': 'warn',
   'spf-too-many-lookups': 'fail',
@@ -34,6 +35,7 @@ export const FINDING_CODES = {
   'spf-include-no-record': 'fail',
   'spf-redirect-no-record': 'fail',
   'spf-include-found': 'pass',
+  'spf-include-not-authorised': 'fail',
   'spf-include-missing': 'fail',
   'dkim-not-checked': 'fail',
   'dkim-skipped': 'warn',
@@ -140,6 +142,8 @@ const DEFAULT_DEADLINE_MS = 30_000;
 const SPF_VERSION = /^v=spf1(?: |$)/i;
 // RFC 9989 section 4.8: the value "DMARC1" is case-sensitive, the tag name is not.
 const DMARC_VERSION = /^[ \t]*[vV][ \t]*=[ \t]*DMARC1[ \t]*(?:;|$)/;
+// RFC 9990 section 4: an authorisation, and here a parent's record, has to start with "v".
+const DMARC_AT_START = /^[vV][ \t]*=[ \t]*DMARC1[ \t]*(?:;|$)/;
 const DMARC_NO_SEMICOLON = /^[ \t]*[vV][ \t]*=[ \t]*DMARC1[ \t]/;
 
 type Report = (
@@ -341,10 +345,14 @@ interface SpfState {
   stopped: boolean;
   /** Part of the chain was not read, so nothing is claimed about the whole of it. */
   incomplete: boolean;
+  /** A term was not counted or not followed, so the number of lookups is not known. */
+  inexact: boolean;
   /** Lookups in the chain that had no answer. */
   failed: number;
   /** Names that an include or redirect in the chain points at. */
   reached: Set<string>;
+  /** The reached names with a pass at every include on the way. */
+  authorised: Set<string>;
 }
 
 interface SpfNode {
@@ -365,6 +373,13 @@ function selectSpf(records: string[]): string[] {
 const NO_SPF_CODE = {
   include: 'spf-include-no-record',
   redirect: 'spf-redirect-no-record',
+} as const;
+
+/** What an include that matches every host does to them, when it is not a pass. */
+const MATCHES_ALL = {
+  '-': ['spf-all-fail', 'fails, as with -all'],
+  '~': ['spf-softfail', 'softfails, as with ~all'],
+  '?': ['spf-neutral-all', 'is neutral, as with ?all'],
 } as const;
 
 function verdict(node: SpfNode, qualifier: Qualifier, report: Report): void {
@@ -390,7 +405,7 @@ function verdict(node: SpfNode, qualifier: Qualifier, report: Report): void {
   }
 }
 
-function parseSpf(node: SpfNode, report: Report): Term[] | undefined {
+function parseSpf(node: SpfNode, state: SpfState, report: Report): Term[] | undefined {
   const say = (code: FindingCode, message: string): void => {
     report('spf', code, node.name, message, node.record);
   };
@@ -406,6 +421,8 @@ function parseSpf(node: SpfNode, report: Report): Term[] | undefined {
   const modifiers = new Set<string>();
   for (const text of texts) {
     const term = parseTerm(text);
+    // What a dropped term would have cost is not counted.
+    if (typeof term === 'string') state.inexact = true;
     if (term === 'spf-syntax') {
       say(term, `${quote(text)} is not valid SPF syntax`);
     } else if (term === 'spf-unknown-mechanism') {
@@ -413,6 +430,7 @@ function parseSpf(node: SpfNode, report: Report): Term[] | undefined {
     } else if (term.kind === 'modifier' && (term.name === 'redirect' || term.name === 'exp')) {
       // RFC 7208 section 6
       if (modifiers.has(term.name)) {
+        state.inexact = true;
         say('spf-duplicate-modifier', `"${term.name}" appears more than once`);
       } else {
         modifiers.add(term.name);
@@ -425,19 +443,23 @@ function parseSpf(node: SpfNode, report: Report): Term[] | undefined {
   return terms;
 }
 
+/**
+ * Returns the result every host is sure to get from the record, if a term of it matches them all:
+ * "all", an include of a record that passes every host, or the same through "redirect".
+ */
 async function walkSpf(
   node: SpfNode,
   state: SpfState,
   query: Query,
   report: Report,
-): Promise<void> {
+): Promise<Qualifier | undefined> {
   const say = (code: FindingCode, message: string): void => {
     report('spf', code, node.name, message, node.record);
   };
-  const terms = parseSpf(node, report);
+  const terms = parseSpf(node, state, report);
   if (terms === undefined) {
     state.incomplete = true;
-    return;
+    return undefined;
   }
 
   /** Counts a term that queries DNS; false once no more of them are followed. */
@@ -457,33 +479,50 @@ async function walkSpf(
     return true;
   };
 
-  const follow = async (kind: 'include' | 'redirect', term: Term): Promise<void> => {
+  const follow = async (
+    kind: 'include' | 'redirect',
+    term: Term,
+  ): Promise<Qualifier | undefined> => {
     const target = normaliseName(term.target ?? '');
+    const passes = term.kind === 'modifier' || term.qualifier === '+';
+    const authorises = node.authorises && passes;
     state.reached.add(target);
-    if (!count() || macro(term)) return;
+    if (authorises) state.authorised.add(target);
+    if (!count()) return undefined;
+    if (term.target?.includes('%{') === true) {
+      state.inexact = true;
+      // Without the target of the redirect that decides, nothing says how other hosts fare.
+      if (kind === 'redirect' && node.decides) {
+        say(
+          'spf-redirect-macro',
+          'the redirect target contains a macro, which this script does not expand: check the record by other means',
+        );
+      } else macro(term);
+      return undefined;
+    }
     if (!isDnsName(target)) {
       state.incomplete = true;
       say('spf-invalid-target', `${quote(term.text)} does not name a DNS name`);
-      return;
+      return undefined;
     }
     if (node.path.includes(target)) {
       say('spf-include-loop', `${quote(term.text)} leads back to a record already being evaluated`);
-      return;
+      return undefined;
     }
     if (node.path.length > MAX_DEPTH) {
       state.incomplete = true;
       say('spf-include-too-deep', `the chain is more than ${String(MAX_DEPTH)} records deep`);
-      return;
+      return undefined;
     }
     if (state.failed >= MAX_FAILED_LOOKUPS) {
       state.incomplete = true;
-      return;
+      return undefined;
     }
     const records = await query('spf', target);
     if (records === undefined) {
       state.failed += 1;
       state.incomplete = true;
-      return;
+      return undefined;
     }
     if (records.length === 0) state.voids += 1;
     const [record, ...others] = selectSpf(records);
@@ -502,20 +541,14 @@ async function walkSpf(
       state.incomplete = true;
     } else {
       const decides = kind === 'redirect' && node.decides;
-      const passes = term.kind === 'modifier' || term.qualifier === '+';
-      await walkSpf(
-        {
-          name: target,
-          record,
-          decides,
-          authorises: node.authorises && passes,
-          path: [...node.path, target],
-        },
+      return walkSpf(
+        { name: target, record, decides, authorises, path: [...node.path, target] },
         state,
         query,
         report,
       );
     }
+    return undefined;
   };
 
   // RFC 7208 sections 5.1 and 6.1: nothing after "all" is tested, and it disables "redirect".
@@ -538,15 +571,26 @@ async function walkSpf(
     }
   };
 
+  // Set by the first term that matches every host.
+  let everyone: Qualifier | undefined;
   for (const term of tested) {
-    if (state.stopped) return;
+    if (state.stopped) return everyone;
     if (term.kind !== 'mechanism') continue;
     switch (term.name) {
       case 'all':
-        verdict(node, term.qualifier, report);
+        // After an include that matches every host, "all" is never reached.
+        if (everyone === undefined) verdict(node, term.qualifier, report);
+        everyone ??= term.qualifier;
         break;
       case 'include':
-        await follow('include', term);
+        // RFC 7208 section 5.2: a pass for every host makes the include match every host.
+        if ((await follow('include', term)) !== '+' || everyone !== undefined) break;
+        everyone = term.qualifier;
+        // A pass for every host is reported on the included record.
+        if (everyone !== '+' && node.decides) {
+          const [code, effect] = MATCHES_ALL[everyone];
+          say(code, `every host that reaches ${quote(term.text)} ${effect}`);
+        }
         break;
       case 'ptr':
         say('spf-ptr', 'the "ptr" mechanism is slow and unreliable and should not be published');
@@ -565,11 +609,15 @@ async function walkSpf(
     }
   }
 
-  if (allAt !== -1 || state.stopped) return;
-  if (redirect !== undefined) await follow('redirect', redirect);
-  else if (node.decides) {
+  if (allAt !== -1 || state.stopped) return everyone;
+  if (redirect !== undefined) {
+    const redirected = await follow('redirect', redirect);
+    return everyone ?? redirected;
+  }
+  if (node.decides && everyone === undefined) {
     say('spf-no-all', 'the record has neither "all" nor "redirect", so other hosts are neutral');
   }
+  return everyone;
 }
 
 async function checkSpf(
@@ -595,8 +643,10 @@ async function checkSpf(
     voids: 0,
     stopped: false,
     incomplete: false,
+    inexact: false,
     failed: 0,
     reached: new Set(),
+    authorised: new Set(),
   };
   if (record !== undefined) {
     const root = { name, record, decides: true, authorises: true, path: [name] };
@@ -619,7 +669,7 @@ async function checkSpf(
         `the chain needs ${total} DNS lookups and the limit is ${String(LOOKUP_LIMIT)}`,
         record,
       );
-    } else if (!state.incomplete) {
+    } else if (!state.incomplete && !state.inexact) {
       report(
         'spf',
         'spf-lookups-within-limit',
@@ -630,8 +680,17 @@ async function checkSpf(
   }
 
   for (const include of required.map(normaliseName)) {
-    if (state.reached.has(include)) {
+    if (state.authorised.has(include)) {
       report('spf', 'spf-include-found', name, `${include} is in the include chain`);
+    } else if (state.reached.has(include)) {
+      // With part of the chain unread, another path to it may authorise it.
+      if (state.incomplete) continue;
+      report(
+        'spf',
+        'spf-include-not-authorised',
+        name,
+        `${include} is reached only through an include that is not a pass (-, ~ or ?), so its hosts are not authorised by that path`,
+      );
     } else if (!state.incomplete) {
       report(
         'spf',
@@ -883,12 +942,14 @@ async function checkReportAddresses(
     const authorisation = `${policyDomain}._report._dmarc.${destination}`;
     const records = isDnsName(authorisation) ? await query('dmarc', authorisation) : [];
     if (records === undefined) continue;
-    if (!records.some((answer) => DMARC_VERSION.test(answer))) {
+    if (!records.some((answer) => DMARC_AT_START.test(answer))) {
+      const there =
+        records.length > 0 ? ': a record exists there but does not start with v=DMARC1' : '';
       report(
         'dmarc',
         'dmarc-external-report-not-authorised',
         authorisation,
-        `${destination} has not authorised these reports (organisational domains are compared by their last two labels)`,
+        `${destination} has not authorised these reports${there} (organisational domains are compared by their last two labels)`,
       );
     }
   }
@@ -914,13 +975,59 @@ const rank = (policy: string): number => POLICIES.indexOf(policy);
 const applied = (policy: string, testing: boolean): string =>
   testing ? (POLICIES[Math.max(rank(policy) - 1, 0)] ?? policy) : policy;
 
+/** The parent names of the DNS tree walk, longest first: at most seven (RFC 9989 section 4.10). */
+function parentsOf(domain: string): string[] {
+  const labels = domain.split('.');
+  const longest = Math.min(labels.length - 1, 7);
+  return Array.from({ length: longest }, (_, index) => labels.slice(index - longest).join('.'));
+}
+
+interface Organisational {
+  domain: string;
+  /** What says so, to be read in a finding. */
+  reason: string;
+}
+
+/**
+ * The organisational domain of a name whose own record has no "psd" tag (RFC 9989 section 4.10.2),
+ * or undefined when a parent could not be asked. It is the name itself when no parent publishes a
+ * record.
+ */
+async function organisationalDomainOf(
+  domain: string,
+  query: Query,
+): Promise<Organisational | undefined> {
+  let found: Organisational = { domain, reason: 'no parent domain publishes a record' };
+  for (const parent of parentsOf(domain)) {
+    const answers = await query('dmarc', `_dmarc.${parent}`);
+    if (answers === undefined) return undefined;
+    // Several records at one name are all discarded.
+    const [record, ...others] = answers.filter((answer) => DMARC_AT_START.test(answer));
+    if (record === undefined || others.length > 0 || record.length > MAX_RECORD) continue;
+    const psd = parseTags(record)
+      .tags.find((tag) => tag.name.toLowerCase() === 'psd')
+      ?.value.toLowerCase();
+    const publishes = { domain: parent, reason: `${parent} publishes a record of its own` };
+    if (psd === 'n') return publishes;
+    // The organisational domain is one label below a public suffix.
+    if (psd === 'y') {
+      const labels = parent.split('.').length + 1;
+      const below = domain.split('.').slice(-labels).join('.');
+      return { domain: below, reason: `${parent} is a public suffix (psd=y)` };
+    }
+    found = publishes;
+  }
+  return found;
+}
+
 /** The policy tags p, sp and np of a record (RFC 9989 sections 4.7 and 4.10.1). */
-function checkPolicies(
+async function checkPolicies(
   domain: string,
   values: Map<string, string>,
   required: Policy,
+  query: Query,
   say: Say,
-): void {
+): Promise<void> {
   const value = (tag: string): string | undefined => values.get(tag)?.toLowerCase();
   const policy = value('p');
   const invalid: { code: FindingCode; problem: string }[] = [];
@@ -975,24 +1082,38 @@ function checkPolicies(
     say('dmarc-policy-ok', `the policy is ${declared}`);
   }
 
-  // On a subdomain's record sp and np are not used, unless it says it is the organisational domain.
-  const ignored = domain.split('.').length > 2 && value('psd') !== 'n';
-  for (const tag of ['sp', 'np'] as const) {
+  const others = (['sp', 'np'] as const).flatMap((tag) => {
     const other = value(tag);
-    if (other === undefined) continue;
+    if (other === undefined) return [];
     const lowered = applied(other, testing);
-    const weak = rank(lowered) < rank(required);
-    const weaker = rank(lowered) < rank(effective);
-    if (!weak && !weaker) continue;
     const text = testing ? `${tag}=${other} in test mode applies as ${lowered}` : `${tag}=${other}`;
-    if (ignored) {
+    const weak = rank(lowered) < rank(required);
+    return [{ tag, text, weak, weaker: rank(lowered) < rank(effective) }];
+  });
+
+  // Receivers leave a record's sp and np unused when the organisational domain is above its name
+  // (RFC 9989 sections 4.10.1 and 4.10.2). With "psd" the record is taken at its word.
+  const psd = value('psd');
+  let above: Organisational | undefined;
+  let note = '';
+  const ask = domain.split('.').length > 2 && psd !== 'n' && psd !== 'y';
+  if (ask && others.some((other) => other.weak)) {
+    const organisational = await organisationalDomainOf(domain, query);
+    if (organisational === undefined) return;
+    if (organisational.domain === domain) {
+      note = `; ${organisational.reason}, so receivers apply it`;
+    } else above = organisational;
+  }
+
+  for (const { tag, text, weak, weaker } of others) {
+    if (above !== undefined && (weak || weaker)) {
       say(
         'dmarc-subdomain-policy-ignored',
-        `${text}, but receivers ignore ${tag} on a record published at a subdomain`,
+        `${text}, but receivers ignore ${tag} here: ${above.reason}, so the organisational domain is ${above.domain}`,
       );
     } else if (weak) {
-      say(SUBDOMAIN_TAGS[tag].weak, `${text}, weaker than the required ${required}`);
-    } else {
+      say(SUBDOMAIN_TAGS[tag].weak, `${text}, weaker than the required ${required}${note}`);
+    } else if (weaker) {
       say(SUBDOMAIN_TAGS[tag].weaker, `${text}, weaker than p`);
     }
   }
@@ -1031,7 +1152,7 @@ async function checkDmarcRecord(
       'p is not the tag right after v: allowed now, but the older standard required it there',
     );
   }
-  checkPolicies(domain, values, required, say);
+  await checkPolicies(domain, values, required, query, say);
 
   // RFC 9989 appendices A.6 and C.5.2 removed pct, rf and ri. Only pct ever changed the policy.
   const percent = values.get('pct');

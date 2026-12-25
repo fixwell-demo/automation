@@ -221,6 +221,33 @@ export async function emailEventCount(): Promise<number> {
   return Number(await psql('fixwell_app', query));
 }
 
+/**
+ * Makes the database refuse the second email it is asked to record from now on, and no other: a
+ * sequence counts the attempts, as a refused one leaves no row. Resolves with what undoes it.
+ */
+export async function refuseSecondEmail(): Promise<() => Promise<void>> {
+  await psql(
+    'fixwell_app',
+    `CREATE SEQUENCE test_refusal;
+     CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+       IF NEW.channel = 'email' AND nextval('test_refusal') = 2 THEN
+         RAISE EXCEPTION 'refused for a test';
+       END IF;
+       RETURN NEW;
+     END $$;
+     CREATE TRIGGER test_refuse BEFORE INSERT ON processed_events
+       FOR EACH ROW EXECUTE FUNCTION test_refuse()`,
+  );
+  return async () => {
+    await psql(
+      'fixwell_app',
+      `DROP TRIGGER test_refuse ON processed_events; DROP FUNCTION test_refuse();
+       DROP SEQUENCE test_refusal`,
+    );
+  };
+}
+
 /** As the superuser. Used to take a table away from the workflow, and to put it back. */
 export async function renameTable(from: string, to: string): Promise<void> {
   await psql(

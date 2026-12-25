@@ -10,12 +10,14 @@ import {
   executionCount,
   insertEmailEvents,
   intakeRuns,
+  refuseSecondEmail,
   renameTable,
   workflowFailures,
   type IntakeRun,
   type WorkflowFailure,
 } from '../helpers/app-db.ts';
 import {
+  deleteCredential,
   failedSince,
   INTAKE_WORKFLOW_ID,
   latestExecution,
@@ -37,7 +39,7 @@ import {
   unseenCount,
   type Mail,
 } from '../helpers/mail.ts';
-import { CLI_TIMEOUT_MS, compose, succeeded } from './env.ts';
+import { CLI_TIMEOUT_MS, compose, runScript, SCRIPT_TIMEOUT_MS, succeeded } from './env.ts';
 
 const CLAUDE = '/v1/messages';
 const CONTACTS = '/crm/v3/objects/contacts/batch/upsert';
@@ -400,6 +402,20 @@ describe('one mail of a batch whose CRM call fails', () => {
   );
 });
 
+/**
+ * Sends a mail that is skipped and waits until it is read. The trigger notices what arrives in the
+ * 15 s after it only later, together: the mails sent right after this come as one batch.
+ */
+async function openBatch(): Promise<void> {
+  await send(
+    mail('Quill Marlowe <quill@example.com>', 'Away', {
+      text: 'I am away.',
+      headers: { 'Auto-Submitted': 'auto-replied' },
+    }),
+  );
+  await allRead();
+}
+
 describe('a mail that cannot be recorded', () => {
   it(
     'is announced as lost, and the next one is processed once the table is back',
@@ -452,6 +468,93 @@ describe('a mail that cannot be recorded', () => {
     },
     3 * MAIL_TIMEOUT_MS,
   );
+
+  it(
+    'does not hold back the others of its batch, which fails once they are handed over',
+    async () => {
+      await clearEmailEvents();
+      await resetMock();
+      const failures = (await workflowFailures()).length;
+      const before = await newest(MAILBOX_WORKFLOW_ID);
+      const three = [
+        mail('Edda Voss <edda.voss@example.com>', 'Hob', { text: 'The hob will not light.' }),
+        mail('Bram Ostler <bram.ostler@example.com>', 'Tile', { text: 'A tile has cracked.' }),
+        mail('Sela Quint <sela.quint@example.com>', 'Pipe', { text: 'The pipe knocks.' }),
+      ];
+
+      const allow = await refuseSecondEmail();
+      try {
+        await openBatch();
+        await send(...three);
+        await allRead();
+        await vi.waitFor(
+          async () => {
+            expect(await alertsSent()).toHaveLength(1);
+          },
+          { timeout: MAIL_TIMEOUT_MS, interval: 500 },
+        );
+        await sleep(SETTLE_MS);
+        await waitForIdle(MAILBOX_WORKFLOW_ID);
+      } finally {
+        await allow();
+      }
+      await mockRequests();
+
+      // Which one is refused depends on the order of arrival: one of the three, whichever.
+      expect((await runsOf(...three)).map(({ result }) => result)).toEqual(['ok', 'ok']);
+      expect(await emailEventCount()).toBe(2);
+      const failed = await failedSince(MAILBOX_WORKFLOW_ID, before);
+      expect(failed).toHaveLength(1);
+      expect((await workflowFailures()).slice(failures)).toMatchObject([
+        {
+          workflow_name: 'Mailbox intake',
+          execution_id: failed[0],
+          last_node: 'Stop: mail not processed',
+        },
+      ]);
+      expect(await failureAlerts()).toHaveLength(1);
+    },
+    3 * MAIL_TIMEOUT_MS,
+  );
+
+  // The database node then fails as a whole, and hands its input on as if it had succeeded.
+  it(
+    'is announced as lost when the database node has no credential',
+    async () => {
+      await clearEmailEvents();
+      await resetMock();
+      const before = await newest(MAILBOX_WORKFLOW_ID);
+      const lost = mail('Orrin Vail <orrin.vail@example.com>', 'Hinge', {
+        text: 'A hinge is broken.',
+      });
+
+      try {
+        await deleteCredential('fixwellCredAppDb01');
+        await send(lost);
+        // No failure row: the error workflow writes it with the same credential.
+        await vi.waitFor(
+          async () => {
+            expect(await alertsSent()).toHaveLength(1);
+          },
+          { timeout: MAIL_TIMEOUT_MS, interval: 500 },
+        );
+        await sleep(SETTLE_MS);
+      } finally {
+        succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));
+      }
+
+      expect(await failedSince(MAILBOX_WORKFLOW_ID, before)).toHaveLength(1);
+      const alerts = await failureAlerts();
+      expect(alerts).toHaveLength(1);
+      expect(JSON.stringify(alerts[0]?.body)).toContain('at Stop: mail not processed');
+      expect(await runsOf(lost)).toEqual([]);
+
+      const next = mail('Tova Lind <tova.lind@example.com>', 'Seal', { text: 'The seal leaks.' });
+      await send(next);
+      await processed(MAIL_TIMEOUT_MS, next);
+    },
+    3 * MAIL_TIMEOUT_MS + SCRIPT_TIMEOUT_MS,
+  );
 });
 
 describe('the hourly cap', () => {
@@ -461,30 +564,22 @@ describe('the hourly cap', () => {
       await clearEmailEvents();
       await insertEmailEvents(19);
       await resetMock();
-      // Skipped. The trigger notices what arrives in the 15 s after it only later, together.
-      const primer = mail('Quill Marlowe <quill@example.com>', 'Away', {
-        text: 'I am away.',
-        headers: { 'Auto-Submitted': 'auto-replied' },
-      });
-      const started = await executionCount(MAILBOX_WORKFLOW_ID);
-      await send(primer);
-      await vi.waitFor(
-        async () => {
-          expect(await executionCount(MAILBOX_WORKFLOW_ID)).toBe(started + 1);
-        },
-        { timeout: MAIL_TIMEOUT_MS, interval: 500 },
-      );
+      // Before the batch is opened: reading all this takes a while.
       const before = await snapshot();
       const two = [
         mail('Cato Fenn <cato.fenn@example.com>', 'Lock', { text: 'The lock jams.' }),
         mail('Juno Ashby <juno.ashby@example.com>', 'Latch', { text: 'The latch sticks.' }),
       ];
 
+      await openBatch();
       await send(...two);
+      // Should they arrive apart after all, the cap still admits one of them: nothing below
+      // counts executions.
       await read(before);
       await mockRequests();
 
-      expect(await executionCount(MAILBOX_WORKFLOW_ID)).toBe(before.mailboxRuns + 1);
+      expect((await intakeRuns()).length).toBe(before.runs + 1);
+      expect((await workflowFailures()).length).toBe(before.failures);
       expect(await runsOf(...two)).toHaveLength(1);
       expect(await emailEventCount()).toBe(20);
     },

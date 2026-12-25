@@ -10,4 +10,5 @@
 !db/migrations/*.sql
 !db/fixtures/*.json
 !mocks/src/*.ts
+!egress/src/*.ts
 !workflows/*.json

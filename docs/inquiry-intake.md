@@ -2,11 +2,12 @@
 
 ## What it does
 
-The workflow in `workflows/inquiry-intake.json` receives a signed `inquiry.created` event,
-checks it and answers the sender. It then asks Claude to classify the inquiry, writes a
-contact and a deal to HubSpot, posts a Slack alert and forwards an `inquiry.triaged` event to
-the operations app. In the local and test stacks, and in the deployment until real accounts
-exist, all of these services are played by the mock server.
+The workflow in `workflows/inquiry-intake.json` receives a signed `inquiry.created` event, checks
+it and answers the sender. It then asks Claude to classify the inquiry, writes a contact and a deal
+to HubSpot, posts a Slack alert and forwards an `inquiry.triaged` event to the operations app. In
+the local and test stacks all of these services are played by the mock server. In the deployment
+the mock answers by default, and a service listed in `EGRESS_LIVE` [reaches its real
+host](deployment.md#outside-calls).
 
 The signed webhook is not the only entry: the [mailbox intake](mailbox-intake.md) hands emails to
 the same pipeline through a second trigger, `From the mailbox workflow`.
@@ -307,11 +308,13 @@ The workflow's settings name the error workflow, limit an execution to 180 secon
 who may call it: `callerPolicy` is `workflowsFromAList` and `callerIds` names only the mailbox
 workflow.
 
-Every outbound HTTP call of this workflow goes to one host, `egress`, which is the mock server in the
-local and test stacks and, for now, in the deployment. n8n's SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress`
-(`N8N_SSRF_ALLOWED_HOSTNAMES`) is the only private address that HTTP requests from workflow nodes
-may reach. Other kinds of node, such as a database node, are not covered by this protection. The
-integration test proves it for the HTTP Request node only.
+Every outbound HTTP call of this workflow goes to one host, `egress`, which is the mock server in
+the local and test stacks. In the deployment it is a forwarding proxy: the mock answers by default,
+and a service listed in `EGRESS_LIVE` [reaches its real host](deployment.md#outside-calls). n8n's
+SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress` (`N8N_SSRF_ALLOWED_HOSTNAMES`) is
+the only private address that HTTP requests from workflow nodes may reach. Other kinds of node,
+such as a database node, are not covered by this protection. The integration test proves it for the
+HTTP Request node only.
 
 ## Trying it locally
 

@@ -1,9 +1,10 @@
 #!/bin/sh
 # Builds the deployed image and runs deploy/compose.yml with it the way the server does, with
 # generated secrets and a network of its own in place of `edge`, then checks the result, including
-# signed inquiries through the intake workflow against the mock server of the stack, after the
-# first start and after a restart, the public run log, and the application database with its `reset`
-# service. A published workflow that is not in the image has to be unpublished by a restart.
+# signed inquiries through the intake workflow and the forwarding proxy to the mock server of the
+# stack, after the first start and after a restart, the calls the proxy refuses, the public run log,
+# and the application database with its `reset` service. A published workflow that is not in the
+# image has to be unpublished by a restart.
 # Everything it creates is named automation-smoke..., apart from the image tag, and is removed.
 #
 # KEEP_IMAGE=1  keep the ghcr.io/fixwell-demo/automation:smoke tag
@@ -291,9 +292,9 @@ wait_for_webhooks() {
   step '/webhook/runs lists runs for the hub'
 }
 
-# Runs inside the stack, the only place the mock is reachable from, with the event id of one
-# inquiry as its argument: only requests made for that inquiry count. It names what is missing and
-# never prints a recorded request: their headers hold the tokens.
+# Runs in the mock's own container (only the proxy reaches it, and passes none of its control API
+# on), with the event id of one inquiry as its argument: only requests made for that inquiry count.
+# It names what is missing and never prints a recorded request: their headers hold the tokens.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 mock_script='
 const id = process.argv[1];
@@ -305,7 +306,7 @@ const wanted = [
   ["slack /api/chat.postMessage", id],
   ["ops-app /api/webhooks/automation", id],
 ];
-fetch("http://egress:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
+fetch("http://127.0.0.1:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
   .then((response) => response.json())
   .then(({ requests }) => {
     const missing = wanted
@@ -330,11 +331,78 @@ assert_intake_reaches_the_mock() {
   [ -n "$id" ] || fail "a signed inquiry was not accepted: $answer"
   step 'a signed inquiry is accepted'
   deadline=$(($(date +%s) + 60))
-  until missing=$(compose exec -T automation node -e "$mock_script" "$id" 2>&1); do
+  until missing=$(compose exec -T mock node -e "$mock_script" "$id" 2>&1); do
     [ "$(date +%s)" -lt "$deadline" ] || fail "the mock after 60s: $missing"
     sleep 2
   done
   step 'the mock received its Claude, HubSpot, Slack and ops app requests'
+}
+
+# Runs in the n8n container, which reaches the proxy and must not reach the mock. It uses node:http,
+# which tells a refusal of the proxy from a failed connection. It exits 0 only after every probe has
+# run and passed: Node also exits, without a word, when a promise is left unsettled.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+refusal_script='
+const http = require("node:http");
+process.exitCode = 1;
+const call = (method, url) => new Promise((resolve) => {
+  let answered = false;
+  const cut = () => resolve("cut off");
+  const request = http.request(url, { method, timeout: 5000 }, (response) => {
+    answered = true;
+    let body = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk) => { body += chunk; });
+    response.on("end", () => resolve(`${response.statusCode} ${body}`));
+    response.on("error", cut);
+    response.on("close", cut);
+  });
+  request.on("timeout", () => request.destroy(new Error("timeout")));
+  // After the headers of an answer, a failure does not mean that there was no connection.
+  request.on("error", (error) =>
+    resolve(answered ? "cut off" : `no connection: ${error.code || error.message}`));
+  request.end();
+});
+(async () => {
+  let passed = true;
+  for (const [method, url] of [
+    ["POST", "http://egress:8080/slack/api/users.list"],
+    ["GET", "http://egress:8080/__control/requests"],
+  ]) {
+    const answer = await call(method, url);
+    if (answer !== `404 {"error":"not_allowed"}`) {
+      // Only the start of it: an answer of the control API would hold tokens.
+      console.log(`${method} ${url}: ${answer.slice(0, 3)}, not refused`);
+      passed = false;
+    }
+  }
+  const direct = await call("GET", "http://mock:8080/__control/health");
+  if (!direct.startsWith("no connection: ")) {
+    console.log(`the mock is reachable from n8n: ${direct.slice(0, 3)}`);
+    passed = false;
+  }
+  if (passed) process.exitCode = 0;
+})();'
+
+# Runs in the mock's container: the refused Slack call must not have been passed on.
+# shellcheck disable=SC2016 # JavaScript, not shell variables
+refused_call_script='
+fetch("http://127.0.0.1:8080/__control/requests", { signal: AbortSignal.timeout(5000) })
+  .then((response) => response.json())
+  .then(({ requests }) => {
+    if (!requests.some((r) => r.path === "/api/users.list")) return;
+    console.log("the mock received /api/users.list");
+    process.exit(1);
+  })
+  .catch((error) => {
+    console.log(error.message);
+    process.exit(1);
+  });'
+
+assert_proxy_refuses_other_calls() {
+  answer=$(compose exec -T automation node -e "$refusal_script" 2>&1) || fail "the proxy: $answer"
+  answer=$(compose exec -T mock node -e "$refused_call_script" 2>&1) || fail "the mock: $answer"
+  step 'the proxy refuses other calls, and n8n cannot reach the mock itself'
 }
 
 # The deployment has no mailbox: the mailbox workflow is imported, but not published, and the start
@@ -619,6 +687,7 @@ step 'first start'
 up
 wait_for_webhooks
 assert_intake_reaches_the_mock
+assert_proxy_refuses_other_calls
 assert_mailbox_workflow_is_left_unpublished
 assert_report_workflow_is_left_unpublished
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
@@ -653,14 +722,19 @@ for container in $containers; do
   step "$name: user $uid, no host port"
 done
 
-# A service called egress on the shared network would answer other projects too.
-egress=$(compose ps -q egress)
-[ -n "$egress" ] || fail 'no egress container'
-networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$egress")
-[ "$networks" = "${project}_internal " ] || fail "egress is attached to: $networks"
-ports=$(docker inspect -f '{{len .HostConfig.PortBindings}} {{.HostConfig.PublishAllPorts}}' "$egress")
-[ "$ports" = '0 false' ] || fail 'egress publishes a host port'
-step "egress is on ${project}_internal only and publishes no port"
+# A service called egress on the shared network would answer other projects too, and the mock is
+# for the proxy alone. Takes a service and the networks it has to be on, in name order.
+assert_networks_and_no_port() {
+  container=$(compose ps -q "$1")
+  [ -n "$container" ] || fail "no $1 container"
+  networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$container")
+  [ "$networks" = "$2 " ] || fail "$1 is attached to: $networks"
+  ports=$(docker inspect -f '{{len .HostConfig.PortBindings}} {{.HostConfig.PublishAllPorts}}' "$container")
+  [ "$ports" = '0 false' ] || fail "$1 publishes a host port"
+  step "$1 is on $2 only and publishes no port"
+}
+assert_networks_and_no_port egress "${project}_internal ${project}_standin"
+assert_networks_and_no_port mock "${project}_standin"
 
 step 'second up'
 up

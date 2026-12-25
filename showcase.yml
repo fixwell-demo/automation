@@ -43,9 +43,9 @@ entries:
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=google-workspace-apis
   - skill: inbound-email-imap
     title: Inbound email processed over IMAP
-    status: planned
-    url:
-    try:
+    status: live
+    url: https://flows.fixwelldemo.com/webhook/runs?skill=inbound-email-imap
+    try: "Send an email that describes a home repair problem, with made-up details, to fixwelldemo+inquiries@gmail.com, then open the run log, where a masked line appears within about a minute. Your name and email address are stored as a contact in the demo's CRM, the message text is sent to the Claude API, at most 20 mails an hour are processed, and the CRM is not reset."
     source: workflows/mailbox-intake.json
     tests: tests/integration/mailbox-intake.test.ts
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=inbound-email-imap

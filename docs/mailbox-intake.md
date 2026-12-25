@@ -351,11 +351,19 @@ the mailbox intake among them.
 filter in the mailbox marks as read, on arrival, every message that is not addressed to a dedicated
 address, a plus-address of the account. The workflow takes unread mail only, so only mail sent to
 that address is taken. The filter was also applied to the mail already there, so the mailbox had no
-unread mail when the workflow was first published. The dedicated address is not published.
+unread mail when the workflow was first published.
 
-**Do not give the address to anyone who should not end up in the CRM.** Whoever writes to it gets
-their real address and name stored as a contact in the demo's HubSpot account. They are masked in
-the logs, in Slack and in the run log, as for form inquiries.
+The dedicated address, published on 2026-12-25, is `fixwelldemo+inquiries@gmail.com`.
+
+**The address is public: whoever writes to it is stored as a contact in the demo's CRM.** Before
+you send a mail to it:
+
+- Your name and email address are stored as a contact in the demo's HubSpot account. They are
+  masked in the logs, in Slack and in the [public run log](https://flows.fixwelldemo.com/webhook/runs?skill=inbound-email-imap).
+- The message text is sent to the Claude API for classification.
+- Use made-up details in the message.
+- At most 20 mails an hour are processed, and the rest are not.
+- The demo's own data is reset every night; the HubSpot account is not.
 
 `deploy/compose.yml` defines no mail server. Checked from the server before publishing: the login
 with the stored values works, the inbox opens, and the server accepts the search the trigger uses

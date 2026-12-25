@@ -10,9 +10,19 @@ import type { CheckOptions, Finding, Lookup, Summary } from './lib/mail-dns.ts';
 
 const USAGE = `usage: node scripts/check-mail-dns.ts --domain <name>
   [--dkim-selector <s>]... [--no-dkim] [--spf-include <domain>]... [--mail-from <name>]
-  [--require-policy none|quarantine|reject] [--resolver <ip[:port]>]... [--timeout <ms>] [--json]`;
+  [--require-policy none|quarantine|reject] [--resolver <ip[:port]>]... [--timeout <ms>]
+  [--deadline <ms>] [--json]
+A further --resolver is asked when one does not answer; an error such as SERVFAIL is final.`;
 
 const MAX_TIMEOUT_MS = 60_000;
+const MAX_DEADLINE_MS = 600_000;
+const SINGLE_OPTIONS: readonly string[] = [
+  'domain',
+  'mail-from',
+  'require-policy',
+  'timeout',
+  'deadline',
+];
 const MAX_SHOWN = 300;
 
 interface Command {
@@ -38,8 +48,9 @@ function isResolver(value: string): boolean {
 
 /** Throws an Error whose message says what is wrong with the arguments. */
 function parse(args: string[]): Command {
-  const { values } = parseArgs({
+  const { values, tokens } = parseArgs({
     args,
+    tokens: true,
     options: {
       domain: { type: 'string' },
       'dkim-selector': { type: 'string', multiple: true, default: [] },
@@ -49,15 +60,34 @@ function parse(args: string[]): Command {
       'require-policy': { type: 'string', default: 'quarantine' },
       resolver: { type: 'string', multiple: true, default: [] },
       timeout: { type: 'string', default: '5000' },
+      deadline: { type: 'string', default: '30000' },
       json: { type: 'boolean', default: false },
     },
   });
+  const given = tokens.flatMap((token) => (token.kind === 'option' ? [token.name] : []));
+  // parseArgs would take the last one and say nothing.
+  const repeated = SINGLE_OPTIONS.find((option) => {
+    const at = given.filter((name) => name === option);
+    return at.length > 1;
+  });
+  if (repeated !== undefined) throw new Error(`--${repeated} may be given only once`);
+
   const dnsName = (option: string, value: string): string => {
-    if (!isDnsName(value)) throw new Error(`--${option} is not a DNS name`);
+    if (!isDnsName(value)) {
+      throw new Error(
+        `--${option} is not a DNS name (no URL or address; an internationalised name in its xn-- form)`,
+      );
+    }
     return value;
   };
+  const milliseconds = (option: string, value: string, maximum: number): number => {
+    if (!/^[1-9][0-9]*$/.test(value) || Number(value) > maximum) {
+      throw new Error(`--${option} must be from 1 to ${String(maximum)} milliseconds`);
+    }
+    return Number(value);
+  };
 
-  const { domain, timeout } = values;
+  const { domain } = values;
   const mailFrom = values['mail-from'];
   const requirePolicy = values['require-policy'];
   const selectors = values['dkim-selector'];
@@ -68,33 +98,45 @@ function parse(args: string[]): Command {
   if (values['no-dkim'] && selectors.length > 0) {
     throw new Error('--no-dkim and --dkim-selector exclude each other');
   }
-  if (!/^[1-9][0-9]*$/.test(timeout) || Number(timeout) > MAX_TIMEOUT_MS) {
-    throw new Error(`--timeout must be from 1 to ${String(MAX_TIMEOUT_MS)} milliseconds`);
-  }
+  const timeout = milliseconds('timeout', values.timeout, MAX_TIMEOUT_MS);
+  const deadlineMs = milliseconds('deadline', values.deadline, MAX_DEADLINE_MS);
 
   if (!values.resolver.every(isResolver)) throw new Error('--resolver must be ip or ip:port');
 
+  const name = normaliseName(dnsName('domain', domain));
+  const dkimSelectors = selectors.map((value) => dnsName('dkim-selector', value));
+  // The names that are asked for are longer than the domain.
+  const asked = [`_dmarc.${name}`, ...dkimSelectors.map((s) => `${s}._domainkey.${name}`)];
+  if (!asked.every(isDnsName)) throw new Error('--domain is too long for the names to look up');
+
   return {
     options: {
-      domain: normaliseName(dnsName('domain', domain)),
-      dkimSelectors: selectors.map((value) => dnsName('dkim-selector', value)),
+      domain: name,
+      dkimSelectors,
+      deadlineMs,
       noDkim: values['no-dkim'],
       spfIncludes: values['spf-include'].map((value) => dnsName('spf-include', value)),
       requirePolicy,
       ...(mailFrom === undefined ? {} : { mailFrom: dnsName('mail-from', mailFrom) }),
     },
     resolvers: values.resolver,
-    timeout: Number(timeout),
+    timeout,
     json: values.json,
   };
 }
 
+interface Dns {
+  lookup: Lookup;
+  /** Drops the queries still waiting, so that the process can end. */
+  cancel: () => void;
+}
+
 /** The system's resolvers unless servers are given. CNAMEs are followed by the resolver. */
-function dnsLookup(servers: string[], timeout: number): Lookup {
+function dnsLookup(servers: string[], timeout: number): Dns {
   // One try, so that the timeout is what the option says.
   const resolver = new Resolver({ timeout, tries: 1 });
   if (servers.length > 0) resolver.setServers(servers);
-  return async (name) => {
+  const lookup: Lookup = async (name) => {
     try {
       const records = await resolver.resolveTxt(name);
       return { status: 'ok', records: records.map((strings) => strings.join('')) };
@@ -105,6 +147,12 @@ function dnsLookup(servers: string[], timeout: number): Lookup {
       return { status: 'error', reason: code };
     }
   };
+  return {
+    lookup,
+    cancel: () => {
+      resolver.cancel();
+    },
+  };
 }
 
 /** Text from DNS is printed as data: nothing in it may reach the terminal as a control. */
@@ -114,6 +162,14 @@ function printable(text: string): string {
     return code > 0xff ? `\\u{${code.toString(16)}}` : `\\x${code.toString(16).padStart(2, '0')}`;
   });
   return escaped.length > MAX_SHOWN ? `${escaped.slice(0, MAX_SHOWN - 3)}...` : escaped;
+}
+
+/** JSON.stringify escapes only below U+0020; DEL and the C1 controls reach a terminal too. */
+function asciiJson(value: unknown): string {
+  return JSON.stringify(value, null, 2).replace(
+    /[\x7f-\uffff]/g,
+    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
 }
 
 function table(findings: Finding[], summary: Summary): string {
@@ -131,28 +187,32 @@ function table(findings: Finding[], summary: Summary): string {
   const lines = all.map((row) =>
     row.map((cell, column) => cell.padEnd(widths[column] ?? 0)).join('  '),
   );
-  const incomplete = summary.incomplete ? ' (result incomplete: a DNS lookup failed)' : '';
+  const why = findings.some(({ code }) => code === 'lookup-failed')
+    ? 'a DNS lookup failed'
+    : 'the deadline was reached';
+  const incomplete = summary.incomplete ? ` (result incomplete: ${why})` : '';
   const counts = `pass: ${String(summary.pass)}, warn: ${String(summary.warn)}, fail: ${String(summary.fail)}`;
   return [...lines, `${counts}${incomplete}`].join('\n');
 }
 
 async function main(args: string[]): Promise<number> {
   let command: Command;
-  let lookup: Lookup;
+  let dns: Dns;
   try {
     command = parse(args);
-    lookup = dnsLookup(command.resolvers, command.timeout);
+    dns = dnsLookup(command.resolvers, command.timeout);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     console.error(USAGE);
     return 2;
   }
 
-  const findings = await checkMailDns(command.options, lookup);
+  const findings = await checkMailDns(command.options, dns.lookup);
+  dns.cancel();
   const summary = summarise(findings);
   console.log(
     command.json
-      ? JSON.stringify({ domain: command.options.domain, findings, summary }, null, 2)
+      ? asciiJson({ domain: command.options.domain, findings, summary })
       : table(findings, summary),
   );
   if (summary.incomplete) return 3;

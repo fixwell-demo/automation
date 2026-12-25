@@ -1,5 +1,5 @@
-// Checks a sending domain's SPF (RFC 7208), DKIM (RFC 6376, 8301, 8463) and DMARC (RFC 7489)
-// records. DNS answers are untrusted: what is parsed, followed and queried is bounded, and every
+// Checks a sending domain's SPF (RFC 7208), DKIM (RFC 6376, 8301, 8463) and DMARC (RFC 9989,
+// with 9990 and 9991 for the reports; they replace RFC 7489) records. DNS answers are untrusted: what is parsed, followed and queried is bounded, and every
 // pattern here is linear on the longest record that is read.
 import { createPublicKey } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
@@ -8,6 +8,7 @@ import { isIPv6 } from 'node:net';
 export const FINDING_CODES = {
   'lookup-failed': 'fail',
   'record-too-long': 'fail',
+  'deadline-reached': 'fail',
   'spf-missing': 'fail',
   'spf-multiple-records': 'fail',
   'spf-syntax': 'fail',
@@ -18,11 +19,13 @@ export const FINDING_CODES = {
   'spf-softfail': 'warn',
   'spf-neutral-all': 'fail',
   'spf-pass-all': 'fail',
+  'spf-include-matches-all': 'warn',
   'spf-no-all': 'fail',
   'spf-ignored-terms': 'warn',
   'spf-ptr': 'warn',
   'spf-macro-not-evaluated': 'warn',
   'spf-invalid-target': 'fail',
+  'spf-target-not-a-name': 'warn',
   'spf-too-many-lookups': 'fail',
   'spf-lookups-within-limit': 'pass',
   'spf-too-many-void-lookups': 'fail',
@@ -48,23 +51,30 @@ export const FINDING_CODES = {
   'dkim-invalid-key': 'fail',
   'dkim-key-too-short': 'fail',
   'dkim-key-weak': 'warn',
+  'dkim-key-large': 'warn',
   'dkim-testing': 'warn',
   'dkim-key-ok': 'pass',
   'dmarc-missing': 'fail',
   'dmarc-multiple-records': 'fail',
   'dmarc-duplicate-tag': 'fail',
   'dmarc-syntax': 'warn',
+  'dmarc-leading-space': 'warn',
   'dmarc-policy-missing': 'fail',
   'dmarc-policy-invalid': 'fail',
-  'dmarc-policy-misplaced': 'fail',
+  'dmarc-policy-misplaced': 'warn',
+  'dmarc-policy-treated-as-none': 'warn',
+  'dmarc-test-mode': 'warn',
   'dmarc-policy-weak': 'fail',
   'dmarc-policy-monitor-only': 'warn',
   'dmarc-policy-ok': 'pass',
   'dmarc-subdomain-policy-invalid': 'fail',
   'dmarc-subdomain-policy-weak': 'fail',
   'dmarc-subdomain-policy-weaker': 'warn',
-  'dmarc-pct-partial': 'warn',
-  'dmarc-pct-invalid': 'warn',
+  'dmarc-subdomain-policy-ignored': 'warn',
+  'dmarc-nonexistent-policy-invalid': 'fail',
+  'dmarc-nonexistent-policy-weak': 'fail',
+  'dmarc-nonexistent-policy-weaker': 'warn',
+  'dmarc-pct-removed': 'warn',
   'dmarc-no-aggregate-reports': 'warn',
   'dmarc-report-uri-invalid': 'fail',
   'dmarc-report-uri-not-mailto': 'warn',
@@ -104,28 +114,33 @@ export interface CheckOptions {
   spfIncludes?: readonly string[];
   mailFrom?: string;
   requirePolicy?: Policy;
+  /** After this long no lookup is started or waited for, and the result is unknown. */
+  deadlineMs?: number;
 }
 
 export interface Summary {
   pass: number;
   warn: number;
   fail: number;
-  /** A lookup failed, so the result is unknown. */
+  /** A lookup failed or the deadline was reached, so the result is unknown. */
   incomplete: boolean;
 }
 
 const MAX_RECORD = 4096;
 const MAX_RECORD_SHOWN = 300;
-const MAX_TERMS = 50;
+const MAX_TERMS = 300;
 const MAX_DEPTH = 10;
 const LOOKUP_LIMIT = 10; // RFC 7208 section 4.6.4
 const VOID_LIMIT = 2; // RFC 7208 section 4.6.4
 const MAX_FOLLOWED = 20;
 const MAX_REPORT_URIS = 10;
+const MAX_FAILED_LOOKUPS = 3; // per SPF chain
+const DEFAULT_DEADLINE_MS = 30_000;
 
 const SPF_VERSION = /^v=spf1(?: |$)/i;
-// RFC 7489 section 6.4: the value "DMARC1" is case-sensitive, the tag name is not.
+// RFC 9989 section 4.8: the value "DMARC1" is case-sensitive, the tag name is not.
 const DMARC_VERSION = /^[ \t]*[vV][ \t]*=[ \t]*DMARC1[ \t]*(?:;|$)/;
+const DMARC_NO_SEMICOLON = /^[ \t]*[vV][ \t]*=[ \t]*DMARC1[ \t]/;
 
 type Report = (
   check: Check,
@@ -324,8 +339,10 @@ interface SpfState {
   voids: number;
   /** Following stopped at MAX_FOLLOWED lookups. */
   stopped: boolean;
-  /** A lookup in the chain failed, so what is in the chain is not fully known. */
-  unknown: boolean;
+  /** Part of the chain was not read, so nothing is claimed about the whole of it. */
+  incomplete: boolean;
+  /** Lookups in the chain that had no answer. */
+  failed: number;
   /** Names that an include or redirect in the chain points at. */
   reached: Set<string>;
 }
@@ -335,6 +352,8 @@ interface SpfNode {
   record: string;
   /** True for the checked record and what it redirects to: their "all" is the domain's verdict. */
   decides: boolean;
+  /** False behind an include that is not a pass: matching here lets no host through. */
+  authorises: boolean;
   /** The names from the checked one down to this one. */
   path: readonly string[];
 }
@@ -352,8 +371,14 @@ function verdict(node: SpfNode, qualifier: Qualifier, report: Report): void {
   const say = (code: FindingCode, message: string): void => {
     report('spf', code, node.name, message, node.record);
   };
-  if (qualifier === '+') {
+  if (qualifier === '+' && node.authorises) {
     say('spf-pass-all', 'the record ends in +all, which lets any host send as the domain');
+  } else if (qualifier === '+') {
+    // RFC 7208 section 5.2: the include matches every host and gives it the include's result.
+    say(
+      'spf-include-matches-all',
+      'the record ends in +all behind an include that is not a pass, so that include matches every host',
+    );
   } else if (!node.decides) {
     return;
   } else if (qualifier === '-') {
@@ -410,12 +435,17 @@ async function walkSpf(
     report('spf', code, node.name, message, node.record);
   };
   const terms = parseSpf(node, report);
-  if (terms === undefined) return;
+  if (terms === undefined) {
+    state.incomplete = true;
+    return;
+  }
 
   /** Counts a term that queries DNS; false once no more of them are followed. */
   const count = (): boolean => {
-    if (state.lookups >= MAX_FOLLOWED) state.stopped = true;
-    else state.lookups += 1;
+    if (state.lookups >= MAX_FOLLOWED) {
+      state.stopped = true;
+      state.incomplete = true;
+    } else state.lookups += 1;
     return !state.stopped;
   };
   const macro = (term: Term): boolean => {
@@ -432,6 +462,7 @@ async function walkSpf(
     state.reached.add(target);
     if (!count() || macro(term)) return;
     if (!isDnsName(target)) {
+      state.incomplete = true;
       say('spf-invalid-target', `${quote(term.text)} does not name a DNS name`);
       return;
     }
@@ -440,12 +471,18 @@ async function walkSpf(
       return;
     }
     if (node.path.length > MAX_DEPTH) {
+      state.incomplete = true;
       say('spf-include-too-deep', `the chain is more than ${String(MAX_DEPTH)} records deep`);
+      return;
+    }
+    if (state.failed >= MAX_FAILED_LOOKUPS) {
+      state.incomplete = true;
       return;
     }
     const records = await query('spf', target);
     if (records === undefined) {
-      state.unknown = true;
+      state.failed += 1;
+      state.incomplete = true;
       return;
     }
     if (records.length === 0) state.voids += 1;
@@ -453,6 +490,7 @@ async function walkSpf(
     if (record === undefined) {
       report('spf', NO_SPF_CODE[kind], target, `the ${kind} target has no SPF record`);
     } else if (others.length > 0) {
+      state.incomplete = true;
       report(
         'spf',
         'spf-multiple-records',
@@ -460,10 +498,19 @@ async function walkSpf(
         'the name has more than one SPF record',
         record,
       );
-    } else if (!tooLong('spf', target, record, report)) {
+    } else if (tooLong('spf', target, record, report)) {
+      state.incomplete = true;
+    } else {
       const decides = kind === 'redirect' && node.decides;
+      const passes = term.kind === 'modifier' || term.qualifier === '+';
       await walkSpf(
-        { name: target, record, decides, path: [...node.path, target] },
+        {
+          name: target,
+          record,
+          decides,
+          authorises: node.authorises && passes,
+          path: [...node.path, target],
+        },
         state,
         query,
         report,
@@ -480,6 +527,17 @@ async function walkSpf(
     (redirect !== undefined || terms.slice(allAt + 1).some((term) => term.kind === 'mechanism'));
   if (ignored) say('spf-ignored-terms', 'mechanisms after "all", and any redirect, are ignored');
 
+  // RFC 7208 section 4.8: receivers differ on a target that is not a name.
+  const checkName = (term: Term): void => {
+    const { target } = term;
+    if (target !== undefined && !target.includes('%') && !isDnsName(target)) {
+      say(
+        'spf-target-not-a-name',
+        `${quote(term.text)} does not name a DNS name, which some receivers treat as an error`,
+      );
+    }
+  };
+
   for (const term of tested) {
     if (state.stopped) return;
     if (term.kind !== 'mechanism') continue;
@@ -493,13 +551,13 @@ async function walkSpf(
       case 'ptr':
         say('spf-ptr', 'the "ptr" mechanism is slow and unreliable and should not be published');
         count();
-        macro(term);
+        if (!macro(term)) checkName(term);
         break;
       case 'a':
       case 'mx':
       case 'exists':
         count();
-        macro(term);
+        if (!macro(term)) checkName(term);
         break;
       case 'ip4':
       case 'ip6':
@@ -536,11 +594,13 @@ async function checkSpf(
     lookups: 0,
     voids: 0,
     stopped: false,
-    unknown: false,
+    incomplete: false,
+    failed: 0,
     reached: new Set(),
   };
   if (record !== undefined) {
-    await walkSpf({ name, record, decides: true, path: [name] }, state, query, report);
+    const root = { name, record, decides: true, authorises: true, path: [name] };
+    await walkSpf(root, state, query, report);
     if (state.voids > VOID_LIMIT) {
       report(
         'spf',
@@ -559,7 +619,7 @@ async function checkSpf(
         `the chain needs ${total} DNS lookups and the limit is ${String(LOOKUP_LIMIT)}`,
         record,
       );
-    } else if (!state.unknown) {
+    } else if (!state.incomplete) {
       report(
         'spf',
         'spf-lookups-within-limit',
@@ -572,7 +632,7 @@ async function checkSpf(
   for (const include of required.map(normaliseName)) {
     if (state.reached.has(include)) {
       report('spf', 'spf-include-found', name, `${include} is in the include chain`);
-    } else if (!state.unknown) {
+    } else if (!state.incomplete) {
       report(
         'spf',
         'spf-include-missing',
@@ -638,6 +698,9 @@ function loadRsa(key: Buffer): KeyObject | undefined {
 
 type Say = (code: FindingCode, message: string) => void;
 
+/** The DER that precedes the 32 key bytes in an Ed25519 SubjectPublicKeyInfo (RFC 8410). */
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
 function checkKey(type: string, value: string, say: Say): void {
   const text = value.replace(/[ \t\r\n]+/g, '');
   if (text === '') {
@@ -657,7 +720,12 @@ function checkKey(type: string, value: string, say: Say): void {
   if (type === 'ed25519') {
     // RFC 8463 section 4.2: the raw 32-byte key
     if (key.length === 32) say('dkim-key-ok', 'Ed25519 public key');
-    else say('dkim-invalid-key', 'p is not a 32-byte Ed25519 key');
+    else if (key.length === 44 && key.subarray(0, 12).equals(ED25519_SPKI_PREFIX)) {
+      say(
+        'dkim-invalid-key',
+        'p is a SubjectPublicKeyInfo: publish only the raw 32 bytes of the key',
+      );
+    } else say('dkim-invalid-key', 'p is not a 32-byte Ed25519 key');
     return;
   }
   const bits = loadRsa(key)?.asymmetricKeyDetails?.modulusLength;
@@ -668,6 +736,11 @@ function checkKey(type: string, value: string, say: Say): void {
     say('dkim-key-too-short', `the RSA key has ${String(bits)} bits and 1024 is the minimum`);
   } else if (bits < 2048) {
     say('dkim-key-weak', `the RSA key has ${String(bits)} bits and 2048 is recommended`);
+  } else if (bits > 4096) {
+    say(
+      'dkim-key-large',
+      `the RSA key has ${String(bits)} bits and verifiers only have to support up to 4096`,
+    );
   } else {
     say('dkim-key-ok', `RSA public key of ${String(bits)} bits`);
   }
@@ -748,7 +821,7 @@ const POLICIES = ['none', 'quarantine', 'reject'];
 /** Naive: a public suffix of two labels, such as co.uk, is not recognised. */
 const organisationalDomain = (name: string): string => name.split('.').slice(-2).join('.');
 
-/** RFC 7489 sections 6.2 and 6.4: the domain reports are mailed to, or why there is none. */
+/** RFC 9989 sections 4.6 and 4.8: the domain reports are mailed to, or why there is none. */
 function reportDomain(uri: string): { domain: string } | 'invalid' | 'not-mailto' {
   let address = uri;
   const bang = address.lastIndexOf('!');
@@ -805,7 +878,7 @@ async function checkReportAddresses(
     }
   }
 
-  // RFC 7489 section 7.1
+  // RFC 9990 section 4, which RFC 9991 section 5 applies to ruf.
   for (const destination of external) {
     const authorisation = `${policyDomain}._report._dmarc.${destination}`;
     const records = isDnsName(authorisation) ? await query('dmarc', authorisation) : [];
@@ -821,6 +894,110 @@ async function checkReportAddresses(
   }
 }
 
+/** "sp" and "np": the policy tags for subdomains, which are judged alike. */
+const SUBDOMAIN_TAGS = {
+  sp: {
+    invalid: 'dmarc-subdomain-policy-invalid',
+    weak: 'dmarc-subdomain-policy-weak',
+    weaker: 'dmarc-subdomain-policy-weaker',
+  },
+  np: {
+    invalid: 'dmarc-nonexistent-policy-invalid',
+    weak: 'dmarc-nonexistent-policy-weak',
+    weaker: 'dmarc-nonexistent-policy-weaker',
+  },
+} as const;
+
+const rank = (policy: string): number => POLICIES.indexOf(policy);
+
+/** RFC 9989 section 4.7, "t": in test mode a policy is applied one level below. */
+const applied = (policy: string, testing: boolean): string =>
+  testing ? (POLICIES[Math.max(rank(policy) - 1, 0)] ?? policy) : policy;
+
+/** The policy tags p, sp and np of a record (RFC 9989 sections 4.7 and 4.10.1). */
+function checkPolicies(
+  domain: string,
+  values: Map<string, string>,
+  required: Policy,
+  say: Say,
+): void {
+  const value = (tag: string): string | undefined => values.get(tag)?.toLowerCase();
+  const policy = value('p');
+  const invalid: { code: FindingCode; problem: string }[] = [];
+  if (policy === undefined) {
+    invalid.push({ code: 'dmarc-policy-missing', problem: 'there is no p tag' });
+  } else if (rank(policy) === -1) {
+    invalid.push({ code: 'dmarc-policy-invalid', problem: 'p is not none, quarantine or reject' });
+  }
+  for (const tag of ['sp', 'np'] as const) {
+    const declared = value(tag);
+    if (declared !== undefined && rank(declared) === -1) {
+      const problem = `${tag} is not none, quarantine or reject`;
+      invalid.push({ code: SUBDOMAIN_TAGS[tag].invalid, problem });
+    }
+  }
+
+  // RFC 9989 section 4.10.1: one missing or invalid tag decides what happens to the whole record.
+  if (invalid.length > 0) {
+    const reportable = (values.get('rua')?.split(',') ?? []).some(
+      (uri) => reportDomain(trimSpace(uri)) !== 'invalid',
+    );
+    for (const { code, problem } of invalid) {
+      if (!reportable) {
+        say(code, `${problem}, and without a usable rua receivers apply no DMARC at all`);
+      } else if (required === 'none') {
+        say('dmarc-policy-treated-as-none', `${problem}, so receivers act as p=none`);
+      } else {
+        say(code, `${problem}, so receivers act as p=none, weaker than the required ${required}`);
+      }
+    }
+    if (reportable && required === 'none') {
+      say('dmarc-policy-monitor-only', 'p=none only monitors: failing mail is delivered as usual');
+    }
+    return;
+  }
+  if (policy === undefined) return;
+
+  const testing = value('t') === 'y';
+  const effective = applied(policy, testing);
+  if (testing) {
+    say(
+      'dmarc-test-mode',
+      `the record is in test mode (t=y), so the effective policy is p=${effective}`,
+    );
+  }
+  const declared = testing ? `p=${policy} in test mode applies as ${effective}` : `p=${policy}`;
+  if (rank(effective) < rank(required)) {
+    say('dmarc-policy-weak', `${declared}, weaker than the required ${required}`);
+  } else if (effective === 'none') {
+    say('dmarc-policy-monitor-only', 'p=none only monitors: failing mail is delivered as usual');
+  } else {
+    say('dmarc-policy-ok', `the policy is ${declared}`);
+  }
+
+  // On a subdomain's record sp and np are not used, unless it says it is the organisational domain.
+  const ignored = domain.split('.').length > 2 && value('psd') !== 'n';
+  for (const tag of ['sp', 'np'] as const) {
+    const other = value(tag);
+    if (other === undefined) continue;
+    const lowered = applied(other, testing);
+    const weak = rank(lowered) < rank(required);
+    const weaker = rank(lowered) < rank(effective);
+    if (!weak && !weaker) continue;
+    const text = testing ? `${tag}=${other} in test mode applies as ${lowered}` : `${tag}=${other}`;
+    if (ignored) {
+      say(
+        'dmarc-subdomain-policy-ignored',
+        `${text}, but receivers ignore ${tag} on a record published at a subdomain`,
+      );
+    } else if (weak) {
+      say(SUBDOMAIN_TAGS[tag].weak, `${text}, weaker than the required ${required}`);
+    } else {
+      say(SUBDOMAIN_TAGS[tag].weaker, `${text}, weaker than p`);
+    }
+  }
+}
+
 async function checkDmarcRecord(
   domain: string,
   record: string,
@@ -832,6 +1009,12 @@ async function checkDmarcRecord(
   const say: Say = (code, message) => {
     report('dmarc', code, name, message, record);
   };
+  if (isSpace(record[0])) {
+    say(
+      'dmarc-leading-space',
+      'the record starts with white space, which the grammar does not allow',
+    );
+  }
   const list = parseTags(record);
   if (list.malformed > 0) say('dmarc-syntax', 'a part of the record is not a tag and is ignored');
   const tags = list.tags.map((tag) => ({ name: tag.name.toLowerCase(), value: tag.value }));
@@ -842,43 +1025,21 @@ async function checkDmarcRecord(
   }
   const values = new Map(tags.map((tag) => [tag.name, tag.value]));
 
-  const rank = (policy: string): number => POLICIES.indexOf(policy);
-  const policy = values.get('p')?.toLowerCase();
-  if (policy === undefined) {
-    say('dmarc-policy-missing', 'the record has no p tag');
-  } else if (rank(policy) === -1) {
-    say('dmarc-policy-invalid', 'p must be none, quarantine or reject');
-  } else {
-    // RFC 7489 section 6.3: "v" and "p" must appear in that order.
-    const misplaced = tags[1]?.name !== 'p';
-    if (misplaced) say('dmarc-policy-misplaced', 'p must be the tag right after v');
-    if (rank(policy) < rank(required)) {
-      say('dmarc-policy-weak', `p=${policy} is weaker than the required ${required}`);
-    } else if (policy === 'none') {
-      say('dmarc-policy-monitor-only', 'p=none only monitors: failing mail is delivered as usual');
-    } else if (!misplaced) {
-      say('dmarc-policy-ok', `the policy is p=${policy}`);
-    }
+  if (values.has('p') && tags[1]?.name !== 'p') {
+    say(
+      'dmarc-policy-misplaced',
+      'p is not the tag right after v: allowed now, but the older standard required it there',
+    );
   }
+  checkPolicies(domain, values, required, say);
 
-  const subdomain = values.get('sp')?.toLowerCase();
-  if (subdomain !== undefined) {
-    if (rank(subdomain) === -1) {
-      say('dmarc-subdomain-policy-invalid', 'sp must be none, quarantine or reject');
-    } else if (rank(subdomain) < rank(required)) {
-      say('dmarc-subdomain-policy-weak', `sp=${subdomain} is weaker than the required ${required}`);
-    } else if (policy !== undefined && rank(subdomain) < rank(policy)) {
-      say('dmarc-subdomain-policy-weaker', `sp=${subdomain} is weaker than p=${policy}`);
-    }
-  }
-
+  // RFC 9989 appendices A.6 and C.5.2 removed pct, rf and ri. Only pct ever changed the policy.
   const percent = values.get('pct');
-  if (percent !== undefined) {
-    if (!/^[0-9]{1,3}$/.test(percent) || Number(percent) > 100) {
-      say('dmarc-pct-invalid', 'pct is not a number from 0 to 100, so receivers use 100');
-    } else if (Number(percent) < 100) {
-      say('dmarc-pct-partial', `the policy applies to only ${String(Number(percent))}% of mail`);
-    }
+  if (percent !== undefined && percent !== '100') {
+    say(
+      'dmarc-pct-removed',
+      'pct is no longer part of the standard: newer receivers ignore it, older ones may not',
+    );
   }
 
   if (!values.has('rua')) {
@@ -898,12 +1059,15 @@ async function checkDmarc(
   if (records === undefined) return;
   const [record, ...others] = records.filter((answer) => DMARC_VERSION.test(answer));
   if (record === undefined) {
-    // RFC 7489 section 6.6.3 would go on to the organisational domain.
+    const semicolon = records.some((answer) => DMARC_NO_SEMICOLON.test(answer))
+      ? '; a record begins with v=DMARC1 but has no semicolon after it'
+      : '';
+    // RFC 9989 section 4.10.1 would go on to the organisational domain.
     const note =
       domain.split('.').length > 2
         ? '; a record at the organisational domain is not looked up by this script'
         : '';
-    report('dmarc', 'dmarc-missing', name, `no TXT record begins with v=DMARC1${note}`);
+    report('dmarc', 'dmarc-missing', name, `no TXT record begins with v=DMARC1${semicolon}${note}`);
   } else if (others.length > 0) {
     report('dmarc', 'dmarc-multiple-records', name, 'the name has more than one DMARC record');
   } else if (!tooLong('dmarc', name, record, report)) {
@@ -913,9 +1077,36 @@ async function checkDmarc(
 
 // ---------------------------------------------------------------------------------------------
 
+interface Deadline {
+  /** On the clock of performance.now(). */
+  ends: number;
+  ms: number;
+}
+
+/** The answer, or undefined once the deadline has passed; no lookup is started after it. */
+async function before(
+  deadline: Deadline,
+  lookup: () => Promise<LookupResult>,
+): Promise<LookupResult | undefined> {
+  const remaining = deadline.ends - performance.now();
+  if (remaining <= 0) return undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<undefined>((done) => {
+    timer = setTimeout(() => {
+      done(undefined);
+    }, remaining);
+  });
+  try {
+    return await Promise.race([lookup(), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** One part of the run: collects its own findings, so that parts can run side by side. */
 async function part(
   lookup: Lookup,
+  deadline: Deadline,
   run: (query: Query, report: Report) => Promise<void> | void,
 ): Promise<Finding[]> {
   // Keyed, so that a record evaluated twice does not report twice.
@@ -930,11 +1121,20 @@ async function part(
       ...(record === undefined ? {} : { record: shown(record) }),
     });
   };
-  const answers = new Map<string, Promise<LookupResult>>();
+  const answers = new Map<string, Promise<LookupResult | undefined>>();
   const query: Query = async (check, name) => {
-    const answer = answers.get(name) ?? lookup(name, 'TXT');
+    const answer = answers.get(name) ?? before(deadline, () => lookup(name, 'TXT'));
     answers.set(name, answer);
     const result = await answer;
+    if (result === undefined) {
+      report(
+        check,
+        'deadline-reached',
+        name,
+        `the deadline of ${String(deadline.ms)} ms was reached before ${name} was answered`,
+      );
+      return undefined;
+    }
     if (result.status === 'ok') return result.records;
     if (result.status !== 'error') return [];
     report(
@@ -956,18 +1156,21 @@ export async function checkMailDns(options: CheckOptions, lookup: Lookup): Promi
   const spfNames = new Set([domain, sender]);
   const selectors = new Set(options.dkimSelectors.map(normaliseName));
 
+  const ms = options.deadlineMs ?? DEFAULT_DEADLINE_MS;
+  const deadline: Deadline = { ends: performance.now() + ms, ms };
+
   const parts = [...spfNames].map((name) =>
-    part(lookup, (query, report) =>
+    part(lookup, deadline, (query, report) =>
       checkSpf(name, name === sender ? (options.spfIncludes ?? []) : [], query, report),
     ),
   );
   for (const selector of selectors) {
     const name = `${selector}._domainkey.${domain}`;
-    parts.push(part(lookup, (query, report) => checkDkim(name, query, report)));
+    parts.push(part(lookup, deadline, (query, report) => checkDkim(name, query, report)));
   }
   if (selectors.size === 0) {
     parts.push(
-      part(lookup, (_query, report) => {
+      part(lookup, deadline, (_query, report) => {
         const name = `_domainkey.${domain}`;
         if (options.noDkim === true) {
           report('dkim', 'dkim-skipped', name, 'DKIM was not checked, as asked');
@@ -978,7 +1181,7 @@ export async function checkMailDns(options: CheckOptions, lookup: Lookup): Promi
     );
   }
   parts.push(
-    part(lookup, (query, report) =>
+    part(lookup, deadline, (query, report) =>
       checkDmarc(domain, options.requirePolicy ?? 'quarantine', query, report),
     ),
   );
@@ -992,6 +1195,8 @@ export function summarise(findings: readonly Finding[]): Summary {
     pass: count('pass'),
     warn: count('warn'),
     fail: count('fail'),
-    incomplete: findings.some((finding) => finding.code === 'lookup-failed'),
+    incomplete: findings.some(
+      (finding) => finding.code === 'lookup-failed' || finding.code === 'deadline-reached',
+    ),
   };
 }

@@ -8,7 +8,11 @@ import { createSocket } from 'node:dgram';
  * the strings of one record. A name that is not in the zone does not exist.
  */
 export type Answer =
-  { txt: (string | string[])[] } | { cname: string } | 'servfail' | 'nxdomain' | 'silent';
+  | { txt: (string | string[])[]; delayMs?: number }
+  | { cname: string }
+  | 'servfail'
+  | 'nxdomain'
+  | 'silent';
 
 /** Keyed by lower-cased name and type, such as "example.com TXT". */
 export type Zone = Record<string, Answer>;
@@ -70,7 +74,7 @@ function resolve(zone: Zone, name: string): Response | undefined {
 }
 
 /** The reply to a query, or undefined to stay silent. */
-function reply(zone: Zone, query: Buffer): Buffer | undefined {
+function reply(zone: Zone, query: Buffer): { data: Buffer; delayMs: number } | undefined {
   const labels: string[] = [];
   let offset = 12;
   while (offset < query.length && query[offset] !== 0) {
@@ -80,20 +84,37 @@ function reply(zone: Zone, query: Buffer): Buffer | undefined {
   }
   const question = query.subarray(12, offset + 5);
   const type = query.readUInt16BE(offset + 1);
-  const found = resolve(zone, labels.join('.').toLowerCase());
+  const name = labels.join('.').toLowerCase();
+  const found = resolve(zone, name);
+  const answer = zone[`${name} TXT`];
+  const delayMs = typeof answer === 'object' && 'txt' in answer ? (answer.delayMs ?? 0) : 0;
   if (found === undefined) return undefined;
   const records = type === TXT ? found.records : [];
   // A response, authoritative, with the query's "recursion desired" bit and recursion available.
   const flags = 0x8480 | (query.readUInt16BE(2) & 0x0100) | found.code;
   const counts = [uint16(1), uint16(records.length), uint16(0), uint16(0)];
-  return Buffer.concat([query.subarray(0, 2), uint16(flags), ...counts, question, ...records]);
+  const data = [query.subarray(0, 2), uint16(flags), ...counts, question, ...records];
+  return { data: Buffer.concat(data), delayMs };
 }
 
 export function startFakeDns(zone: Zone): Promise<FakeDns> {
   const socket = createSocket('udp4');
+  const delayed = new Set<NodeJS.Timeout>();
   socket.on('message', (query, from) => {
     const response = reply(zone, query);
-    if (response !== undefined) socket.send(response, from.port, from.address);
+    if (response === undefined) return;
+    const send = (): void => {
+      socket.send(response.data, from.port, from.address);
+    };
+    if (response.delayMs === 0) {
+      send();
+      return;
+    }
+    const timer = setTimeout(() => {
+      delayed.delete(timer);
+      send();
+    }, response.delayMs);
+    delayed.add(timer);
   });
   return new Promise((done, reject) => {
     socket.once('error', reject);
@@ -102,6 +123,7 @@ export function startFakeDns(zone: Zone): Promise<FakeDns> {
         port: socket.address().port,
         close: () =>
           new Promise((closed) => {
+            for (const timer of delayed) clearTimeout(timer);
             socket.close(() => {
               closed();
             });

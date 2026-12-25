@@ -1,5 +1,6 @@
 // scripts/check-mail-dns.ts as a child process, against a DNS server on the loopback address.
 import { generateKeyPairSync } from 'node:crypto';
+import { createSocket, type Socket } from 'node:dgram';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { startFakeDns, type FakeDns, type Zone } from '../helpers/fake-dns.ts';
@@ -22,7 +23,7 @@ const domain = (name: string, spf: string, dmarc: string): Zone => ({
 
 const ZONE: Zone = {
   ...domain('example.com', 'v=spf1 include:_spf.example.net -all', DMARC),
-  '_spf.example.net TXT': { txt: [['v=spf1 ip4:192.0.2.0/24 ', '-all']] },
+  '_spf.example.net TXT': { txt: [['v=spf1 ip4:192.0', '.2.0/24 -all']] },
   'rsa1._domainkey.example.com TXT': { txt: [`v=DKIM1; k=rsa; p=${RSA}`] },
   'ed1._domainkey.example.com TXT': { cname: 'ed1.keys.example.net' },
   'ed1.keys.example.net TXT': { txt: [`v=DKIM1; k=ed25519; p=${ED25519}`] },
@@ -30,6 +31,10 @@ const ZONE: Zone = {
   ...domain('monitor.example.org', 'v=spf1 -all', 'v=DMARC1; p=none; rua=mailto:a@example.org'),
   ...domain('soft.example.org', 'v=spf1 -all', 'v=DMARC1; p=quarantine; rua=mailto:a@example.org'),
   ...domain('escape.example.org', 'v=spf1 \x1b[31m\x07\xff -all', DMARC),
+
+  'slow.example.org TXT': { txt: ['v=spf1 -all'], delayMs: 1500 },
+  '_dmarc.slow.example.org TXT': { txt: [DMARC], delayMs: 1500 },
+  ...domain('c1.example.org', 'v=spf1 \x9b\x7f\x80\x85 -all', DMARC),
 
   'silent.example.org TXT': 'silent',
   '_dmarc.silent.example.org TXT': 'silent',
@@ -168,32 +173,138 @@ describe('check-mail-dns.ts', { timeout: 30_000 }, () => {
 
   it('keeps control characters out of the JSON text too', async () => {
     const { stdout, report } = await json('escape.example.org', '--no-dkim');
-    expect(stdout).toMatch(/^[\n\x20-\x7e\x80-\uffff]*$/);
+    expect(stdout).toMatch(/^[\n\x20-\x7e]*$/);
     expect(report.findings[0]?.record).toContain('\x1b[31m');
   });
 
+  it('escapes DEL and the C1 controls in the JSON text', async () => {
+    const { stdout, report } = await json('c1.example.org', '--no-dkim');
+    expect(stdout).toMatch(/^[\n\x20-\x7e]*$/);
+    expect(stdout).toContain('\\u009b\\u007f\\u0080\\u0085');
+    expect(report.findings[0]?.record).toContain('\x9b\x7f\x80\x85');
+  });
+
+  it('gives a query as long as --timeout says', async () => {
+    const { code, stdout } = await check('slow.example.org', '--no-dkim', '--timeout', '100');
+    expect(code).toBe(3);
+    expect(stdout).toContain('ETIMEOUT');
+  });
+
+  it('gives up at --deadline, whatever the timeout of a query is', async () => {
+    const started = performance.now();
+    const { code, stdout } = await check(
+      'silent.example.org',
+      '--no-dkim',
+      '--timeout',
+      '10000',
+      '--deadline',
+      '300',
+    );
+    expect(code).toBe(3);
+    expect(performance.now() - started).toBeLessThan(4000);
+    expect(stdout.trimEnd().split('\n').at(-1)).toBe(
+      'pass: 0, warn: 1, fail: 2 (result incomplete: the deadline was reached)',
+    );
+  });
+
+  it('asks the next --resolver when one does not answer', async () => {
+    const mute: Socket = createSocket('udp4');
+    await new Promise<void>((bound) => mute.bind(0, '127.0.0.1', bound));
+    try {
+      const { code, stderr } = await script([
+        '--domain',
+        'example.com',
+        '--no-dkim',
+        '--timeout',
+        '200',
+        '--resolver',
+        `127.0.0.1:${String(mute.address().port)}`,
+        '--resolver',
+        `127.0.0.1:${String(dns.port)}`,
+      ]);
+      expect(stderr).toBe('');
+      expect(code).toBe(0);
+    } finally {
+      await new Promise<void>((closed) => mute.close(closed));
+    }
+  });
+
+  it('exits 3 on an error of its own', async () => {
+    const breakOutput = 'data:text/javascript,console.log=()=>{throw new Error("forced")}';
+    const { code, stderr } = await run(
+      process.execPath,
+      [
+        '--import',
+        breakOutput,
+        'scripts/check-mail-dns.ts',
+        '--domain',
+        'example.com',
+        '--resolver',
+        `127.0.0.1:${String(dns.port)}`,
+      ],
+      process.env,
+      15_000,
+    );
+    expect(code).toBe(3);
+    expect(stderr).toContain('forced');
+  });
+
+  // A closed loopback port: a validation that regressed could not reach real DNS.
+  const nowhere = ['--resolver', '127.0.0.1:1'];
+  const example = ['--domain', 'example.com'];
+  const long = [60, 60, 60, 55].map((n) => 'a'.repeat(n)).join('.');
+
   const usageErrors: [string, string[]][] = [
     ['no --domain', []],
-    ['an unknown option', ['--domain', 'example.com', '--verbose']],
-    ['a stray argument', ['--domain', 'example.com', 'extra']],
+    ['an unknown option', [...example, '--verbose']],
+    ['a stray argument', [...example, 'extra']],
     ['a domain that is not a name', ['--domain', 'exa mple.com']],
-    ['a selector that is not a name', ['--domain', 'example.com', '--dkim-selector', 'a/b']],
-    ['an include that is not a name', ['--domain', 'example.com', '--spf-include', '']],
-    ['a mail-from that is not a name', ['--domain', 'example.com', '--mail-from', 'a@b']],
-    ['an unknown policy', ['--domain', 'example.com', '--require-policy', 'monitor']],
-    ['a timeout of zero', ['--domain', 'example.com', '--timeout', '0']],
-    ['a timeout that is not a number', ['--domain', 'example.com', '--timeout', '1s']],
-    ['a resolver that is not an address', ['--domain', 'example.com', '--resolver', 'dns.test']],
-    ['a resolver port above 65535', ['--domain', 'example.com', '--resolver', '127.0.0.1:99999']],
-    ['a resolver port of zero', ['--domain', 'example.com', '--resolver', '[::1]:0']],
-    ['a bracketed IPv4 resolver', ['--domain', 'example.com', '--resolver', '[127.0.0.1]:53']],
-    ['a selector and --no-dkim', ['--domain', 'example.com', '--dkim-selector', 's', '--no-dkim']],
+    ['a domain too long for _dmarc.', ['--domain', `${long}.example.com`.slice(-250)]],
+    ['a selector that is not a name', [...example, '--dkim-selector', 'a/b']],
+    ['a selector too long for the domain', ['--domain', long, '--dkim-selector', 'selector12']],
+    ['an include that is not a name', [...example, '--spf-include', '']],
+    ['a mail-from that is not a name', [...example, '--mail-from', 'a@b']],
+    ['an unknown policy', [...example, '--require-policy', 'monitor']],
+    ['a timeout of zero', [...example, '--timeout', '0']],
+    ['a timeout that is not a number', [...example, '--timeout', '1s']],
+    ['a deadline of zero', [...example, '--deadline', '0']],
+    ['a selector and --no-dkim', [...example, '--dkim-selector', 's', '--no-dkim']],
   ];
 
-  it.each(usageErrors)('exits 2 with a usage line for %s', async (_case, args) => {
-    const { code, stdout, stderr } = await script(args);
+  const badResolvers = ['dns.test', '127.0.0.1:99999', '[::1]:0', '[127.0.0.1]:53'];
+
+  const expectUsage = ({ code, stdout, stderr }: Result): void => {
     expect(code).toBe(2);
     expect(stdout).toBe('');
     expect(stderr).toContain('usage: node scripts/check-mail-dns.ts --domain <name>');
+  };
+
+  it.each(usageErrors)('exits 2 with a usage line for %s', async (_case, args) => {
+    expectUsage(await script([...args, ...nowhere]));
   });
+
+  it.each(badResolvers)('exits 2 with a usage line for --resolver %s', async (resolver) => {
+    expectUsage(await script([...example, '--resolver', resolver]));
+  });
+
+  it.each(['domain', 'mail-from', 'require-policy', 'timeout', 'deadline'])(
+    'exits 2 and names --%s when it is repeated',
+    async (option) => {
+      const value = { 'require-policy': 'reject', timeout: '100', deadline: '100' }[option];
+      const twice = [`--${option}`, value ?? 'example.com'];
+      const base = option === 'domain' ? [] : example;
+      const result = await script([...base, ...twice, ...twice, ...nowhere]);
+      expectUsage(result);
+      expect(result.stderr).toContain(`--${option} may be given only once`);
+    },
+  );
+
+  it.each(['bücher.example.com', 'https://example.com', 'a@example.com'])(
+    'says in what form to give %s',
+    async (domain) => {
+      const result = await script(['--domain', domain, ...nowhere]);
+      expectUsage(result);
+      expect(result.stderr).toContain('xn--');
+    },
+  );
 });

@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { checkMailDns, FINDING_CODES, summarise } from '../../scripts/lib/mail-dns.ts';
@@ -22,6 +22,20 @@ const rsaKey = (modulusLength: number, type: 'spki' | 'pkcs1' = 'spki'): string 
     .toString('base64');
 
 const RSA_2048 = rsaKey(2048);
+
+/** A public key with a modulus of exactly `bits` bits. It is not a product of primes. */
+const modulusKey = (bits: number): string => {
+  const n = randomBytes(Math.ceil(bits / 8));
+  const top = (bits - 1) % 8;
+  n[0] = (1 << top) | ((n[0] ?? 0) & ((1 << top) - 1));
+  n[n.length - 1] = (n.at(-1) ?? 0) | 1;
+  return createPublicKey({
+    key: { kty: 'RSA', n: n.toString('base64url'), e: 'AQAB' },
+    format: 'jwk',
+  })
+    .export({ format: 'der', type: 'spki' })
+    .toString('base64');
+};
 const ED25519 = generateKeyPairSync('ed25519')
   .publicKey.export({ format: 'der', type: 'spki' })
   .subarray(-32)
@@ -253,13 +267,122 @@ describe('SPF records', () => {
     expect(asked.filter((name) => name.startsWith(label))).toEqual([]);
   });
 
-  it('reads at most 50 terms', async () => {
-    const terms = 'ip4:192.0.2.1 '.repeat(50);
-    expect(failures(await spf(`v=spf1 ${terms}-all`))).toContain('spf-too-many-terms');
+  it.each([
+    [51, []],
+    [300, []],
+    [301, ['spf-too-many-terms']],
+  ])('judges a record of %i terms', async (count, expected) => {
+    const terms = 'ip4:1.2.3.4 '.repeat(count - 1);
+    const findings = await spf(`v=spf1 ${terms}-all`);
+    expect(failures(findings)).toEqual(expected);
+  });
+
+  it('claims no lookup count and no missing include for a record it did not read', async () => {
+    const terms = 'ip4:1.2.3.4 '.repeat(300);
+    const findings = await spf(`v=spf1 ${terms}-all`, {}, { spfIncludes: ['_spf.example.net'] });
+    expect(codes(findings.filter((f) => f.check === 'spf'))).toEqual(['spf-too-many-terms']);
+  });
+
+  it.each([
+    ['over-long', `v=spf1 ${'x'.repeat(4096)}`, 'record-too-long'],
+    ['of over 300 terms', `v=spf1 ${'ip4:1.2.3.4 '.repeat(301)}`, 'spf-too-many-terms'],
+  ])('does the same when an included record is %s', async (_case, record, code) => {
+    const findings = await check(
+      { '_spf.example.net': [record] },
+      { spfIncludes: ['_x.example.net'] },
+    );
+    expect(codes(findings.filter((f) => f.check === 'spf'))).toEqual([code, 'spf-all-fail']);
+  });
+
+  it('reads a record of 4,096 characters and not one of 4,097', async () => {
+    const record = (length: number): string => `v=spf1${' '.repeat(length - 10)}-all`;
+    expect(failures(await spf(record(4096)))).toEqual([]);
+    expect(failures(await spf(record(4097)))).toEqual(['record-too-long']);
+  });
+
+  it.each([
+    'a:nope..example.net',
+    `mx:${'a'.repeat(70)}.example.net`,
+    'exists:nope..example.net',
+    'ptr:nope..example.net',
+  ])('warns that %j does not name a DNS name', async (term) => {
+    const findings = await spf(`v=spf1 ${term} -all`);
+    expect(failures(findings)).toEqual([]);
+    expect(codes(findings)).toContain('spf-target-not-a-name');
+  });
+
+  it('counts ptr as a lookup', async () => {
+    const findings = await spf('v=spf1 ptr -all');
+    const count = findings.find((f) => f.code === 'spf-lookups-within-limit');
+    expect(count?.message).toBe('1 of 10 DNS lookups used');
+  });
+
+  it('says that a redirect beside all is ignored', async () => {
+    const findings = await spf('v=spf1 -all redirect=_spf.example.net');
+    expect(codes(findings)).toContain('spf-ignored-terms');
   });
 });
 
 describe('SPF include chains', () => {
+  it('takes no verdict from a redirect inside an include', async () => {
+    const findings = await check({
+      '_spf.example.net': ['v=spf1 redirect=_r.example.net'],
+      '_r.example.net': ['v=spf1 ip4:192.0.2.1 ~all'],
+    });
+    expect(codes(findings)).not.toContain('spf-softfail');
+    expect(failures(findings)).toEqual([]);
+  });
+
+  it.each(['-', '~', '?'])(
+    'only warns about +all behind %sinclude, which authorises nobody',
+    async (qualifier) => {
+      const findings = await spf(`v=spf1 ${qualifier}include:_all.example.net -all`, {
+        '_all.example.net': ['v=spf1 +all'],
+      });
+      expect(failures(findings)).toEqual([]);
+      expect(codes(findings)).toContain('spf-include-matches-all');
+    },
+  );
+
+  it('carries the include qualifier down the chain', async () => {
+    const findings = await spf('v=spf1 -include:_a.example.net -all', {
+      '_a.example.net': ['v=spf1 include:_b.example.net -all'],
+      '_b.example.net': ['v=spf1 +all'],
+    });
+    expect(codes(findings)).not.toContain('spf-pass-all');
+    expect(codes(findings)).toContain('spf-include-matches-all');
+  });
+
+  it('stops following a chain after three failed lookups', async () => {
+    const asked: string[] = [];
+    const names = ['f1', 'f2', 'f3', 'f4', 'f5'].map((n) => `${n}.example.net`);
+    const broken: LookupResult = { status: 'error', reason: 'ETIMEOUT' };
+    const zone: Zone = {
+      [DOMAIN]: [`v=spf1 ${names.map((n) => `include:${n}`).join(' ')} -all`],
+    };
+    for (const name of names) zone[name] = broken;
+    const findings = await check(zone, { spfIncludes: ['_x.example.net'] }, asked);
+    expect(asked.filter((name) => name.startsWith('f'))).toEqual(names.slice(0, 3));
+    expect(codes(findings.filter((f) => f.check === 'spf'))).toEqual([
+      'lookup-failed',
+      'lookup-failed',
+      'lookup-failed',
+      'spf-all-fail',
+    ]);
+    expect(summarise(findings).incomplete).toBe(true);
+  });
+
+  it('claims no missing include after stopping at twenty lookups', async () => {
+    const terms = 'a:h.example.net '.repeat(20);
+    const findings = await spf(
+      `v=spf1 ${terms}include:_spf.example.net -all`,
+      {},
+      { spfIncludes: ['_spf.example.net'] },
+    );
+    expect(codes(findings)).toContain('spf-too-many-lookups');
+    expect(codes(findings)).not.toContain('spf-include-missing');
+  });
+
   it('fails a loop', async () => {
     const findings = await check({ '_spf.example.net': [`v=spf1 include:${DOMAIN} -all`] });
     expect(failures(findings)).toEqual(['spf-include-loop']);
@@ -423,9 +546,15 @@ describe('DKIM key records', () => {
 
   it.each([
     [512, ['dkim-key-too-short']],
+    [1023, ['dkim-key-too-short']],
     [1024, ['dkim-key-weak']],
+    [2047, ['dkim-key-weak']],
+    [2048, ['dkim-key-ok']],
+    [4096, ['dkim-key-ok']],
+    [4097, ['dkim-key-large']],
+    [8192, ['dkim-key-large']],
   ])('judges an RSA key of %i bits', async (bits, expected) => {
-    expect(await only(`p=${rsaKey(bits)}`)).toEqual(expected);
+    expect(await only(`p=${modulusKey(bits)}`)).toEqual(expected);
   });
 
   it.each([
@@ -448,6 +577,19 @@ describe('DKIM key records', () => {
   ])('rejects %j', async (record, code) => {
     expect(await only(record)).toContain(code);
     expect(failures(await dkim(record))).toContain(code);
+  });
+
+  it('asks for the raw bytes of an Ed25519 key published as SubjectPublicKeyInfo', async () => {
+    const spki = generateKeyPairSync('ed25519')
+      .publicKey.export({ format: 'der', type: 'spki' })
+      .toString('base64');
+    const [finding] = (await dkim(`k=ed25519; p=${spki}`)).filter((f) => f.check === 'dkim');
+    expect(finding?.code).toBe('dkim-invalid-key');
+    expect(finding?.message).toContain('raw 32 bytes');
+  });
+
+  it('accepts s=*', async () => {
+    expect(await only(`s=*; p=${RSA_2048}`)).toEqual(['dkim-key-ok']);
   });
 
   it('keeps tag names case-sensitive', async () => {
@@ -479,7 +621,7 @@ describe('DMARC records', () => {
   });
 
   it('reads mixed case, white space and unknown tags', async () => {
-    const record = ' V = DMARC1 ;  P = Reject ; RUA = MAILTO:dmarc@Example.COM!10m ; new=1 ; ';
+    const record = 'V = DMARC1 ;  P = Reject ; RUA = MAILTO:dmarc@Example.COM!10m ; new=1 ; ';
     expect(await only(record)).toEqual(['dmarc-policy-ok']);
   });
 
@@ -489,7 +631,10 @@ describe('DMARC records', () => {
     [`v=DMARC1; p=reject; ${rua}; P=none`, 'dmarc-duplicate-tag'],
     [`v=DMARC1; ${rua}`, 'dmarc-policy-missing'],
     [`v=DMARC1; p=block; ${rua}`, 'dmarc-policy-invalid'],
-    [`v=DMARC1; ${rua}; p=reject`, 'dmarc-policy-misplaced'],
+    [`v=DMARC1; p=reject; np=bogus; ${rua}`, 'dmarc-nonexistent-policy-invalid'],
+    [`v=DMARC1; p=reject; np=none; ${rua}`, 'dmarc-nonexistent-policy-weak'],
+    ['v=DMARC1; p=block', 'dmarc-policy-invalid'],
+    ['v=DMARC1; p=reject; sp=maybe', 'dmarc-subdomain-policy-invalid'],
     [`v=DMARC1; p=none; ${rua}`, 'dmarc-policy-weak'],
     [`v=DMARC1; p=reject; sp=maybe; ${rua}`, 'dmarc-subdomain-policy-invalid'],
     [`v=DMARC1; p=reject; sp=none; ${rua}`, 'dmarc-subdomain-policy-weak'],
@@ -504,14 +649,131 @@ describe('DMARC records', () => {
   it.each([
     [`v=DMARC1; p=reject; ${rua}; nonsense`, 'dmarc-syntax'],
     [`v=DMARC1; p=reject; sp=quarantine; ${rua}`, 'dmarc-subdomain-policy-weaker'],
-    [`v=DMARC1; p=reject; pct=50; ${rua}`, 'dmarc-pct-partial'],
-    [`v=DMARC1; p=reject; pct=200; ${rua}`, 'dmarc-pct-invalid'],
+    [`v=DMARC1; p=reject; pct=50; ${rua}`, 'dmarc-pct-removed'],
+    [`v=DMARC1; p=reject; pct=0; ${rua}`, 'dmarc-pct-removed'],
+    [`v=DMARC1; p=reject; pct=200; ${rua}`, 'dmarc-pct-removed'],
+    [`v=DMARC1; p=reject; np=quarantine; ${rua}`, 'dmarc-nonexistent-policy-weaker'],
+    [`v=DMARC1; ${rua}; p=reject`, 'dmarc-policy-misplaced'],
+    [` v=DMARC1; p=reject; ${rua}`, 'dmarc-leading-space'],
     ['v=DMARC1; p=reject', 'dmarc-no-aggregate-reports'],
     ['v=DMARC1; p=reject; rua=https://reports.example.com/in', 'dmarc-report-uri-not-mailto'],
   ])('warns about %j', async (record, code) => {
     const findings = await dmarc(record);
     expect(failures(findings)).toEqual([]);
     expect(codes(findings)).toContain(code);
+  });
+
+  it('still judges and reports a p that is not right after v', async () => {
+    expect(await only(`v=DMARC1; ${rua}; p=reject`)).toEqual([
+      'dmarc-policy-misplaced',
+      'dmarc-policy-ok',
+    ]);
+    expect(await only(`v=DMARC1; ${rua}; p=none`)).toContain('dmarc-policy-weak');
+  });
+
+  it('says nothing about pct=100 or the other removed tags', async () => {
+    const record = `v=DMARC1; p=reject; pct=100; rf=afrf; ri=3600; ${rua}`;
+    expect(await only(record)).toEqual(['dmarc-policy-ok']);
+  });
+
+  it('mentions a missing semicolon after v=DMARC1', async () => {
+    const findings = await dmarc('v=DMARC1 p=reject');
+    const missing = findings.find((f) => f.code === 'dmarc-missing');
+    expect(missing?.message).toContain('semicolon');
+  });
+
+  it.each([
+    ['reject', 'reject', 'dmarc-policy-weak', 'quarantine'],
+    ['quarantine', 'quarantine', 'dmarc-policy-weak', 'none'],
+  ] as const)(
+    'judges p=%s in test mode one level lower',
+    async (policy, requirePolicy, code, effective) => {
+      const findings = await dmarc(`v=DMARC1; p=${policy}; t=y; ${rua}`, {}, { requirePolicy });
+      expect(failures(findings)).toEqual([code]);
+      const warning = findings.find((f) => f.code === 'dmarc-test-mode');
+      expect(warning?.level).toBe('warn');
+      expect(warning?.message).toContain(`p=${effective}`);
+    },
+  );
+
+  it('passes p=reject in test mode where quarantine is required', async () => {
+    const record = `v=DMARC1; p=reject; t=Y; ${rua}`;
+    expect(await only(record)).toEqual(['dmarc-test-mode', 'dmarc-policy-ok']);
+    expect(await only(`v=DMARC1; p=reject; t=n; ${rua}`)).toEqual(['dmarc-policy-ok']);
+  });
+
+  it.each([
+    ['sp', 'dmarc-subdomain-policy-weak'],
+    ['np', 'dmarc-nonexistent-policy-weak'],
+  ])('lowers %s in test mode too', async (tag, code) => {
+    const findings = await dmarc(`v=DMARC1; p=reject; ${tag}=quarantine; t=y; ${rua}`);
+    expect(failures(findings)).toEqual([code]);
+  });
+
+  it.each([
+    [`v=DMARC1; ${rua}`, 'no p'],
+    [`v=DMARC1; p=block; ${rua}`, 'invalid p'],
+    [`v=DMARC1; p=reject; sp=bogus; ${rua}`, 'invalid sp'],
+    [`v=DMARC1; p=reject; np=bogus; ${rua}`, 'invalid np'],
+  ])('acts as p=none on %j, as receivers do (%s)', async (record) => {
+    const strict = await only(record);
+    expect(strict).not.toContain('dmarc-policy-ok');
+    expect(failures(await dmarc(record))).toHaveLength(1);
+    const relaxed = await dmarc(record, {}, { requirePolicy: 'none' });
+    expect(failures(relaxed)).toEqual([]);
+    expect(codes(relaxed.filter((f) => f.check === 'dmarc'))).toEqual([
+      'dmarc-policy-treated-as-none',
+      'dmarc-policy-monitor-only',
+    ]);
+  });
+
+  it.each(['v=DMARC1', 'v=DMARC1; p=block', 'v=DMARC1; p=reject; np=x; rua=nonsense'])(
+    'fails %j even when none is required: receivers apply no DMARC',
+    async (record) => {
+      const findings = await dmarc(record, {}, { requirePolicy: 'none' });
+      expect(failures(findings)).not.toEqual([]);
+      expect(codes(findings)).not.toContain('dmarc-policy-treated-as-none');
+    },
+  );
+
+  const atSubdomain = (record: string) =>
+    check(
+      { '_dmarc.mail.example.com': [record], 'mail.example.com': ['v=spf1 -all'] },
+      { domain: 'mail.example.com', noDkim: true, dkimSelectors: [] },
+    );
+
+  it.each(['sp=none', 'sp=quarantine', 'np=none'])(
+    'only warns about %s on the record of a subdomain',
+    async (tag) => {
+      const record = `v=DMARC1; p=reject; ${tag}; ${rua}`;
+      const findings = await atSubdomain(record);
+      expect(failures(findings)).toEqual([]);
+      const ignored = findings.find((f) => f.code === 'dmarc-subdomain-policy-ignored');
+      expect(ignored?.message).toContain('ignore');
+    },
+  );
+
+  it('keeps an invalid sp on a subdomain a failure', async () => {
+    const findings = await atSubdomain(`v=DMARC1; p=reject; sp=bogus; ${rua}`);
+    expect(failures(findings)).toEqual(['dmarc-subdomain-policy-invalid']);
+  });
+
+  it('judges sp on a subdomain that declares itself the organisational domain', async () => {
+    const findings = await atSubdomain(`v=DMARC1; p=reject; sp=none; psd=n; ${rua}`);
+    expect(failures(findings)).toEqual(['dmarc-subdomain-policy-weak']);
+  });
+
+  it('cannot authorise reports when the name to ask would be too long', async () => {
+    const domain = `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.example.com`;
+    const host = `${'d'.repeat(40)}.example.org`;
+    const asked: string[] = [];
+    const findings = await check(
+      { [`_dmarc.${domain}`]: [`v=DMARC1; p=reject; rua=mailto:a@${host}`] },
+      { domain },
+      asked,
+    );
+    expect(codes(findings)).toContain('dmarc-external-report-not-authorised');
+    expect(asked.filter((name) => name.includes('_report'))).toEqual([]);
   });
 
   it('judges the policy against the required one', async () => {
@@ -611,6 +873,56 @@ describe('failed lookups', () => {
     });
     expect(codes(findings)).toContain('lookup-failed');
     expect(codes(findings)).not.toContain('dmarc-external-report-not-authorised');
+  });
+});
+
+describe('the deadline', () => {
+  const slow =
+    (ms: number, asked: string[]): Lookup =>
+    async (name) => {
+      asked.push(name);
+      await new Promise((done) => setTimeout(done, ms));
+      return lookupIn(zoneWith())(name, 'TXT');
+    };
+
+  it('ends the run as unknown and starts no lookup after it', async () => {
+    const asked: string[] = [];
+    const started = performance.now();
+    const findings = await checkMailDns(
+      { domain: DOMAIN, dkimSelectors: [SELECTOR], deadlineMs: 50 },
+      slow(400, asked),
+    );
+    for (const { code } of findings) seen.add(code);
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(codes(findings)).toEqual(['deadline-reached', 'deadline-reached', 'deadline-reached']);
+    expect(findings[0]?.message).toContain('50 ms');
+    expect(summarise(findings).incomplete).toBe(true);
+    // The include is never asked for: the record that names it did not arrive in time.
+    expect(asked).not.toContain('_spf.example.net');
+  });
+
+  it('keeps what arrived in time', async () => {
+    const asked: string[] = [];
+    const findings = await checkMailDns(
+      { domain: DOMAIN, dkimSelectors: [SELECTOR], deadlineMs: 150 },
+      slow(100, asked),
+    );
+    expect(codes(findings)).toEqual([
+      'deadline-reached',
+      'spf-all-fail',
+      'dkim-key-ok',
+      'dmarc-policy-ok',
+    ]);
+    expect(findings[0]?.name).toBe('_spf.example.net');
+  });
+});
+
+describe('an internal error', () => {
+  it('is passed to the caller, not turned into a finding', async () => {
+    const broken: Lookup = () => Promise.reject(new Error('boom'));
+    await expect(checkMailDns({ domain: DOMAIN, dkimSelectors: [] }, broken)).rejects.toThrow(
+      'boom',
+    );
   });
 });
 

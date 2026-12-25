@@ -203,8 +203,15 @@ describe('the deal link of the alert', () => {
     expect(links({ value })).toEqual([undefined, `${value}/record/0-3/22`]);
   });
 
+  it('is made with a region of 20 characters', () => {
+    const value = `https://app-${'a'.repeat(20)}.hubspot.com/contacts/1`;
+
+    expect(links({ value })).toEqual([undefined, `${value}/record/0-3/22`]);
+  });
+
   it.each<[string, Json]>([
     ['no row', {}],
+    ['a region of 21', { value: `https://app-${'a'.repeat(21)}.hubspot.com/contacts/1` }],
     ['a failed read', { error: 'unavailable' }],
     ['a script', { value: 'javascript:alert(1)' }],
     ['another host', { value: 'https://app.hubspot.com.evil.example/contacts/1' }],

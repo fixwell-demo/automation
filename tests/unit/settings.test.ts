@@ -1,7 +1,9 @@
 // scripts/n8n/settings.cjs: the settings a workflow reads from the application database, against a
 // client that records its queries.
 import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 interface Client {
@@ -110,6 +112,7 @@ describe('writeSettings', () => {
     RECORDS_URL,
     'https://app.hubspot.com/contacts/1',
     'https://app.hubspot.com/contacts/12345678901234567890',
+    `https://app-${'a'.repeat(20)}.hubspot.com/contacts/1`,
   ])('writes the HubSpot records address %s', async (address) => {
     const { client, calls } = stubClient();
 
@@ -148,6 +151,7 @@ describe('writeSettings', () => {
     'https://app.hubspot.com/contacts/1\n',
     'https://app.hubspot.com/contacts/1\nhttps://evil.example',
     ' https://app.hubspot.com/contacts/1',
+    `https://app-${'a'.repeat(21)}.hubspot.com/contacts/1`,
   ])('refuses the records address %j without showing it', async (address) => {
     const { client, calls } = stubClient();
 
@@ -168,5 +172,23 @@ describe('writeSettings', () => {
       'could not write the settings: stub: no such table',
     );
     expect(texts().at(-1)).toBe('ROLLBACK');
+  });
+});
+
+// The start must not accept an address that the alert then drops.
+describe('the pattern of the records address', () => {
+  const root = resolve(import.meta.dirname, '../..');
+  const read = (file: string): string => readFileSync(resolve(root, file), 'utf8');
+  const literals = (source: string): string[] => source.match(/\/\^https:[^\n]*?\$\//g) ?? [];
+
+  it('is the same in the start script and in "Build alert"', () => {
+    const { nodes } = JSON.parse(read('workflows/inquiry-intake.json')) as {
+      nodes: { name: string; parameters: { jsCode?: string } }[];
+    };
+    const code = nodes.find((node) => node.name === 'Build alert')?.parameters.jsCode ?? '';
+    const script = literals(read('scripts/n8n/settings.cjs'));
+
+    expect(script).toHaveLength(1);
+    expect(literals(code)).toEqual(script);
   });
 });

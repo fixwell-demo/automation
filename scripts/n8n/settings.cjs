@@ -14,7 +14,7 @@ const GOOGLE_KEYS = ['google_service_account_email', 'google_sheet_id', 'google_
 const RECORDS_KEY = 'hubspot_records_url';
 
 // The same pattern as in the node "Build alert" of the intake workflow.
-const RECORDS_URL = /^https:\/\/app(-[a-z0-9]+)?\.hubspot\.com\/contacts\/[0-9]{1,20}$/;
+const RECORDS_URL = /^https:\/\/app(-[a-z0-9]{1,20})?\.hubspot\.com\/contacts\/[0-9]{1,20}$/;
 
 const UPSERT =
   'INSERT INTO app_settings (key, value) VALUES ($1, $2) ' +

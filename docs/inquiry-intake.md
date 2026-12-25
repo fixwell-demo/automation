@@ -319,11 +319,12 @@ HTTP Request node only.
 
 ### The Open deal button
 
-No answer of HubSpot says where the account's record pages are, so the address is a setting.
+The workflow does not ask HubSpot where the account's record pages are, so the address is a setting.
 `HUBSPOT_RECORDS_URL` is optional: open any record in the HubSpot account and copy its address up
 to and including the number after `/contacts/`, without a trailing slash, for example
-`https://app.hubspot.com/contacts/12345678` (the host can also be `app-<region>.hubspot.com`). The
-button links to `<address>/record/0-3/<deal id>`.
+`https://app.hubspot.com/contacts/12345678` (the host can also be `app-<region>.hubspot.com`, with
+a region of at most 20 lower-case letters and digits). The button links to
+`<address>/record/0-3/<deal id>`.
 
 At every start `scripts/n8n/settings.cjs` writes the value into the table `app_settings` as
 `hubspot_records_url`, where the workflow reads it, and removes it when the variable is not set.

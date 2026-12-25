@@ -31,6 +31,8 @@ export interface Answer {
   status: number;
   json: unknown;
   text: string;
+  /** The Retry-After header of the answer. */
+  retryAfter: string | null;
 }
 
 export interface MockRequest {
@@ -90,7 +92,7 @@ export async function postInquiry(body: unknown, options: PostOptions = {}): Pro
   } catch {
     json = undefined;
   }
-  return { status: response.status, json, text };
+  return { status: response.status, json, text, retryAfter: response.headers.get('retry-after') };
 }
 
 // The workflow calls the services after it has answered, so the functions below first wait until

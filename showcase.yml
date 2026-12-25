@@ -38,8 +38,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/nightly-report.json
+    tests: tests/integration/nightly-report.test.ts
     runs:
   - skill: inbound-email-imap
     title: Inbound email processed over IMAP
@@ -54,8 +54,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: scripts/check-mail-dns.ts
+    tests: tests/unit/mail-dns.test.ts
     runs:
   - skill: workflow-error-handling
     title: Error workflow, retries and a tested failure path

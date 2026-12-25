@@ -330,6 +330,18 @@ describe('mock server', () => {
   });
 });
 
+const APPENDED = {
+  spreadsheetId: 'mock-spreadsheet-id',
+  tableRange: 'Daily!A1:K1',
+  updates: {
+    spreadsheetId: 'mock-spreadsheet-id',
+    updatedRange: 'Daily!A2:K2',
+    updatedRows: 1,
+    updatedColumns: 11,
+    updatedCells: 11,
+  },
+};
+
 const DEFAULT_ANSWERS = [
   [
     '/anthropic/v1/messages',
@@ -362,6 +374,23 @@ const DEFAULT_ANSWERS = [
     { ok: true, channel: 'C0000000001', ts: '1766570000.000100' },
   ],
   ['/ops-app/api/webhooks/automation', 202, { status: 'accepted' }],
+  [
+    '/google-oauth/token',
+    200,
+    {
+      access_token: 'mock-access-token',
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: 'https://www.googleapis.com/auth/spreadsheets',
+    },
+  ],
+  // Any spreadsheet id and any range.
+  ['/google-sheets/v4/spreadsheets/one-id/values/Daily%21A%3AK:append', 200, APPENDED],
+  [
+    '/google-sheets/v4/spreadsheets/other_ID/values/%27My%20Sheet%27%21A%3AK:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+    200,
+    APPENDED,
+  ],
 ] as const;
 
 describe('mock server default rules', () => {

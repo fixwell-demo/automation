@@ -2,6 +2,8 @@
 // container or the deployed image, with the connection settings of migrate.cjs. Run by
 // scripts/reset-data.sh and by the `reset` service of deploy/compose.yml.
 //
+// app_settings is not touched: it comes from the environment (settings.cjs).
+//
 // A fixture row gives its time as `minutes_ago`, resolved when it is inserted. A session that holds
 // one of the tables for more than 10 seconds makes the reset give up, with the data as it was.
 'use strict';
@@ -42,9 +44,18 @@ const TABLES = [
     table: 'workflow_failures',
     columns: ['workflow_name', 'execution_id', 'last_node', 'message'],
   },
+  {
+    table: 'daily_reports',
+    columns: ['result', 'failed_step', 'inquiries', 'duration_ms'],
+    // Keyed by the UTC day of its time.
+    byDay: true,
+  },
 ];
 
-function readRows(dir, { table, columns }, now) {
+// The columns that a row's time fills.
+const timeColumns = ({ byDay }) => (byDay ? ['at', 'day'] : ['at']);
+
+function readRows(dir, { table, columns, byDay }, now) {
   const file = `${table}.json`;
   return JSON.parse(readFileSync(join(dir, file), 'utf8')).map((row, index) => {
     const wanted = ['minutes_ago', ...columns];
@@ -56,7 +67,10 @@ function readRows(dir, { table, columns }, now) {
     ) {
       throw new Error(`${file}: row ${index + 1} must hold exactly ${wanted.join(', ')}`);
     }
-    return [new Date(now - row.minutes_ago * 60_000), ...columns.map((column) => row[column])];
+    const at = new Date(now - row.minutes_ago * 60_000);
+    // As text: a Date would be written as a day of the process's time zone.
+    const times = byDay ? [at, at.toISOString().slice(0, 10)] : [at];
+    return [...times, ...columns.map((column) => row[column])];
   });
 }
 
@@ -68,10 +82,10 @@ async function reset(client, dir, now) {
     await client.query("SET LOCAL lock_timeout = '10s'");
     await client.query("SET LOCAL statement_timeout = '30s'");
     await client.query(
-      'TRUNCATE processed_events, intake_runs, workflow_failures RESTART IDENTITY',
+      'TRUNCATE processed_events, intake_runs, workflow_failures, daily_reports RESTART IDENTITY',
     );
-    for (const { table, columns, rows } of tables) {
-      const names = ['at', ...columns];
+    for (const { table, columns, byDay, rows } of tables) {
+      const names = [...timeColumns({ byDay }), ...columns];
       const placeholders = names.map((_, index) => `$${index + 1}`).join(', ');
       const insert = `INSERT INTO ${table} (${names.join(', ')}) VALUES (${placeholders})`;
       for (const values of rows) await client.query(insert, values);

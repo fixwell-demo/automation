@@ -63,8 +63,8 @@ assertion nor the access token is handed to the task runner.
 ## Authentication
 
 The workflow performs Google's service-account flow itself. n8n's own Google credential is not
-used, because it fetches its token from Google directly, which the outbound host `egress` and the
-mock cannot stand in for.
+used, because it fetches its token from Google directly, which bypasses the outbound host `egress`,
+so neither the mock nor the forwarding proxy would see that request.
 
 `Sign assertion` (n8n's JWT node, RS256) signs these claims:
 
@@ -100,8 +100,12 @@ POST http://egress:8080/google-sheets/v4/spreadsheets/<sheet id>/values/<range>:
 The sheet id and the range are URL-encoded. The encoding leaves `!` as it is and encodes `:`, so
 the default range is sent as `Daily!A%3AK`. It was not tried against Google.
 
-A forwarding proxy in place of the mock would have to map `/google-oauth` to
-`oauth2.googleapis.com` and `/google-sheets` to `sheets.googleapis.com`. None exists.
+In the local and test stacks `egress` is the mock. In the deployment it is a forwarding proxy: the
+mock answers by default, and with `google-oauth` and `google-sheets` both in `EGRESS_LIVE` the two
+requests [reach Google](deployment.md#outside-calls). The proxy takes a narrower sheet id and range
+than the [configuration checks](#configuration): an id of at most 100 characters, and a range that
+once encoded is at most 100 characters and holds no `(`, `)`, `*`, `~`, `..`, `/` or `\`. Other
+values pass the start and then fail the report at the `append` step, with the mock as well.
 
 ## What is stored
 
@@ -177,7 +181,7 @@ or by a restart can leave the day `pending` with no alert (not tried).
 ## Limits
 
 - Proven against the mock only. No Google account or sheet exists for the demo.
-- While `egress` is the mock, a configured report records `ok` and the run log says
+- While the mock answers (the default), a configured report records `ok` and the run log says
   `row appended to the sheet`, although nothing reached Google.
 - The mock keeps the requests it receives in memory, the signed assertion among them. Use a
   generated throwaway key with it, never the key of a real service account.
@@ -192,8 +196,8 @@ or by a restart can leave the day `pending` with no alert (not tried).
 - The second try follows a request that got no answer, which the sheet may have taken all the
   same: the row can then be there twice.
 - Not tried: anything against Google, including what it answers for a sheet that is not shared or
-  does not exist and how it treats the path; a forwarding proxy; what a workflow timeout or a
-  restart in the middle of a report leaves behind.
+  does not exist and how it treats the path; a report through the forwarding proxy; what a workflow
+  timeout or a restart in the middle of a report leaves behind.
 - A refused connection and a timeout of the Google calls were checked by hand, not by an automated
   test.
 

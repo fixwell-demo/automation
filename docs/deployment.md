@@ -6,7 +6,7 @@ contract](https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-proje
 
 ## What gets deployed
 
-`deploy/compose.yml` defines six services:
+`deploy/compose.yml` defines seven services:
 
 | Service      | Purpose                                                                                                             |
 | ------------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -14,7 +14,8 @@ contract](https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-proje
 | `postgres`   | the database server, reachable only by the other services                                                           |
 | `db-init`    | runs at every start and exits: creates the `n8n` and `fixwell_app` roles and their databases and sets the passwords |
 | `runners`    | runs the code of Code nodes                                                                                         |
-| `egress`     | the mock server, run from the same image as `automation`                                                            |
+| `egress`     | a forwarding proxy for the [outside calls](#outside-calls), run from the same image as `automation`                 |
+| `mock`       | the mock server, run from the same image; it answers every service that is not [live](#outside-calls)               |
 | `reset`      | puts the demo data back and exits; in the `reset` profile, so `up` does not start it                                |
 
 The `/tmp` of `automation` is held in memory and limited to 64 MiB; uploaded files pass through it.
@@ -96,18 +97,77 @@ Not connected: no mailbox. The [mailbox intake](mailbox-intake.md) is in the ima
 published. No Google account or sheet: the [nightly report](nightly-report.md) is in the image too,
 and is published only when its variables are set.
 
-Mocked: the Claude API, HubSpot, Slack, the operations app and Google's token and Sheets APIs are answered by the bundled mock
-server (`egress`) on the project's private network, with fixed answers. No real account is
-connected, and the workflow sends nothing beyond that server, so no inquiry leaves the machine.
-The mock keeps the last 200 requests it received, with their headers and bodies, in memory only.
-It therefore holds the sender's name, email address and message in clear. It is not reachable from
-outside the project's network.
+Mocked by default: the Claude API, HubSpot, Slack, the operations app and Google's token and
+Sheets APIs are answered by the bundled mock server (`mock`) on the project's private network,
+with fixed answers. A service named in `EGRESS_LIVE` reaches its real host instead
+([Outside calls](#outside-calls)). With `EGRESS_LIVE` empty, no real account is used and no inquiry
+leaves the machine. The mock keeps the last 200 requests it received, with their headers and
+bodies, in memory only. For an inquiry it therefore holds the sender's name, email address and
+message in clear. In the deployment only `egress` can reach it, and `egress` passes none of its
+control API.
 
 Failed executions keep the inquiry in clear in n8n's database for about 168 hours
 (`EXECUTIONS_DATA_MAX_AGE` in `deploy/compose.yml`; pruning runs a little later than that).
 [Run log, error handling and reset](runs-and-errors.md) lists what else is stored.
 
-When real accounts exist, `egress` has to be replaced by a forwarding proxy with the same name.
+## Outside calls
+
+Every outside call of the workflows goes to `egress:8080`, with the service as the first part of
+the path. `egress` is a forwarding proxy (`egress/src`) with a fixed list of allowed calls:
+
+| Service         | Real host                       | Allowed calls                                      |
+| --------------- | ------------------------------- | -------------------------------------------------- |
+| `anthropic`     | `https://api.anthropic.com`     | `POST /v1/messages`                                |
+| `hubspot`       | `https://api.hubapi.com`        | `POST /crm/v3/objects/contacts/batch/upsert`       |
+|                 |                                 | `POST /crm/v3/objects/deals`                       |
+| `slack`         | `https://slack.com`             | `POST /api/chat.postMessage`                       |
+| `ops-app`       | `https://app.fixwelldemo.com`   | `POST /api/webhooks/automation`                    |
+| `google-oauth`  | `https://oauth2.googleapis.com` | `POST /token`                                      |
+| `google-sheets` | `https://sheets.googleapis.com` | `POST /v4/spreadsheets/<id>/values/<range>:append` |
+
+In the Sheets call, `<id>` is 1 to 100 letters, digits, `_` or `-`, and `<range>` is 1 to 100 of
+letters, digits and `! % _ . ' -`. It is the only call that may carry a query string, which is
+passed on unchanged.
+
+### Going live
+
+`EGRESS_LIVE` is an optional, comma-separated list of the service names above. It is empty by
+default, and everything is answered by the mock. A service in the list is sent to its real host;
+the others stay on the mock. Like the other [variables](#variables-on-the-server), it takes effect
+at the next deploy.
+
+- `google-oauth` and `google-sheets` are listed together or not at all.
+- An unknown name, or only one of the two Google services, stops `egress` at start with
+  exit code 78. `automation` waits for `egress` to be healthy, so it does not start.
+- With a service live, the matching variable must hold a real token: `ANTHROPIC_API_KEY`,
+  `HUBSPOT_ACCESS_TOKEN` or `SLACK_BOT_TOKEN`. For Google it is the group
+  `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_KEY_B64` and `GOOGLE_SHEET_ID`.
+- `ops-app` stays on the mock until the operations app has the receiving endpoint.
+
+This has not yet been tried against the real services.
+
+### What is refused, and the limits
+
+- Any other service, method or path is answered 404 and nothing is sent. So are a query string on
+  any call but the Sheets one, a request line that does not start with a single `/`, a `#`, and a
+  path holding `..`, a backslash or an encoded dot, slash or backslash.
+- A request body over 1 MiB is answered 413, and a `Transfer-Encoding` other than `chunked` 400.
+  Neither is sent on.
+- Only these request headers are passed on: `content-type`, `accept`, `authorization`,
+  `x-api-key`, `anthropic-version` and the four `x-fixwell-*` signing headers. The proxy sets
+  `host`, `content-length` and `user-agent` itself.
+- Of the answer, the status, the body and the headers `content-type` and `retry-after` are passed
+  back.
+- A redirect is not followed or passed on: it is answered 502. So are an answer over 4 MiB and a
+  host that cannot be reached, a failed TLS check included. With no complete answer within 30
+  seconds the answer is 504.
+
+### What it logs
+
+At start, one line with the services that are live. Then one line per request, except the health
+check: the service, the name of the allowed call, where it went (`live` or `standin`, which is the
+mock), the status and the time in milliseconds. A refused call shows `-` in place of what is not
+known. No header, body, path, query string or spreadsheet id is logged.
 
 ## Images
 
@@ -152,9 +212,9 @@ deploy, except that `reset` reads `.env` each time it runs.
 | `N8N_INSTANCE_OWNER_PASSWORD_HASH` | bcrypt hash of the owner password                                            | `npm run owner:hash`   |
 | `INBOUND_HMAC_SECRET`              | signs inquiries from the website                                             | `openssl rand -hex 32` |
 | `OPS_APP_HMAC_SECRET`              | signs events to the operations app                                           | `openssl rand -hex 32` |
-| `ANTHROPIC_API_KEY`                | key for the Claude API                                                       | a made-up value        |
-| `HUBSPOT_ACCESS_TOKEN`             | token of a HubSpot private app                                               | a made-up value        |
-| `SLACK_BOT_TOKEN`                  | token of the Slack bot                                                       | a made-up value        |
+| `ANTHROPIC_API_KEY`                | key for the Claude API                                                       | see below              |
+| `HUBSPOT_ACCESS_TOKEN`             | token of a HubSpot private app                                               | see below              |
+| `SLACK_BOT_TOKEN`                  | token of the Slack bot                                                       | see below              |
 
 All twelve are required. Check that all twelve names are in `.env`, each with a value, before you
 deploy: a missing one is hard to find afterwards.
@@ -172,9 +232,12 @@ did not become healthy, and the server's journal holds what Docker Compose print
 containers logged.
 
 `INBOUND_HMAC_SECRET` is a long random value shared only with the website, and
-`OPS_APP_HMAC_SECRET` one shared only with the operations app. While the mock server stands in
-for the real services, `ANTHROPIC_API_KEY`, `HUBSPOT_ACCESS_TOKEN` and `SLACK_BOT_TOKEN` must be
-made-up values: the mock records the headers it receives.
+`OPS_APP_HMAC_SECRET` one shared only with the operations app. While a service is answered by the
+mock, its `ANTHROPIC_API_KEY`, `HUBSPOT_ACCESS_TOKEN` or `SLACK_BOT_TOKEN` must be a made-up value:
+the mock records the headers it receives. A service in `EGRESS_LIVE` needs a real one.
+
+`EGRESS_LIVE` is optional and empty by default, so the server's `.env` needs no line for it. It
+names the services that reach their real hosts ([Outside calls](#outside-calls)).
 
 `npm run owner:hash` prints the whole `N8N_INSTANCE_OWNER_PASSWORD_HASH=` line. Copy it with its
 single quotes: the hash contains `$`, which Compose would otherwise substitute.
@@ -217,8 +280,8 @@ The Google variables are not among the twelve either. `GOOGLE_SERVICE_ACCOUNT_EM
 made and the server's `.env` needs no new line. With only some of them set, or with a value that
 fails [the checks](nightly-report.md#configuration), `automation` does not start, and so no
 workflow runs. With the three set, the [nightly report](nightly-report.md) is published. While the
-mock server stands in, it records `ok` although nothing reaches Google, and the key must be a
-generated throwaway one.
+two Google services are not in [`EGRESS_LIVE`](#outside-calls), the mock answers: the report
+records `ok` although nothing reaches Google, and the key must be a generated throwaway one.
 
 ## Testing the deployment locally
 
@@ -228,23 +291,27 @@ npm run deploy:smoke
 ```
 
 It needs Docker with Compose. It builds the image and starts `deploy/compose.yml` with generated
-secrets and a network of its own. It waits for the three webhooks, sends a signed inquiry and checks
-that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
-requests for it. It checks that the run log lists the run of that inquiry, serves the failures and
-refuses an unknown skill. It runs without a Google sheet, and checks that the nightly report is
-imported and not active, that the start says why (for the workflow, the credential and the settings)
-and that after the reset the run log holds the four demo report days. It runs without a mailbox, and
-checks that the mailbox workflow is imported and not active, that the health, inquiry intake, error
-handler and run log workflows are active and that the start says so. It then changes three of the
-application tables, checks that `up` did not start `reset`, runs `docker compose run --rm -T reset`
-and checks that the tables and the run log hold the demo rows again, the two email runs also on
-their own under `inbound-email-imap`. It also checks that each database role is refused by the other
-database, that the `n8n` role is not a superuser, the container users, that no port is published and
-that `egress` is not on the proxy's network. Then it starts the stack a second time, restarts n8n,
-sends a second signed inquiry, checks the mock server and the run log for it, and removes everything
-again. Before that restart it publishes a workflow that is not in the repository; after it, it checks
-that this workflow is unpublished and that its webhook no longer answers. It prints how long each start took, to compare with the 180 seconds the server waits. Set
-`KEEP_IMAGE=1` to keep the built image.
+secrets and a network of its own. It waits for the three webhooks, sends a signed inquiry and
+checks inside the `mock` container that the mock server received the Claude, HubSpot contact,
+HubSpot deal, Slack and operations app requests for it. It checks that `egress` refuses calls that
+are not on its list, the mock's control API among them, that the mock did not receive the refused
+Slack call, and that `automation` cannot reach the mock directly. It checks that the run log lists
+the run of that inquiry, serves the failures and refuses an unknown skill. It runs without a Google
+sheet, and checks that the nightly report is imported and not active, that the start says why (for
+the workflow, the credential and the settings) and that after the reset the run log holds the four
+demo report days. It runs without a mailbox, and checks that the mailbox workflow is imported and
+not active, that the health, inquiry intake, error handler and run log workflows are active and
+that the start says so. It then changes three of the application tables, checks that `up` did not
+start `reset`, runs `docker compose run --rm -T reset` and checks that the tables and the run log
+hold the demo rows again, the two email runs also on their own under `inbound-email-imap`. It also
+checks that each database role is refused by the other database, that the `n8n` role is not a
+superuser, the container users, that `egress` is only on the project's private network and the one
+it shares with the mock, that `mock` is only on the latter, and that neither publishes a port. Then
+it starts the stack a second time, restarts n8n, sends a second signed inquiry, checks the mock
+server and the run log for it, and removes everything again. Before that restart it publishes a
+workflow that is not in the repository; after it, it checks that this workflow is unpublished and
+that its webhook no longer answers. It prints how long each start took, to compare with the 180
+seconds the server waits. Set `KEEP_IMAGE=1` to keep the built image.
 
 ## Reaching the editor
 
@@ -278,7 +345,7 @@ The reset does not clear:
 
 - the settings of the nightly report in `app_settings`, which come from `.env`;
 - failed executions in n8n's database, with the inquiry in clear, until pruned;
-- the mock server's list of its last 200 requests, in memory, gone when `egress` restarts.
+- the mock server's list of its last 200 requests, in memory, gone when `mock` restarts.
 
 ## Operating notes
 

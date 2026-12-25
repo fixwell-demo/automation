@@ -114,12 +114,13 @@ production executions; runs started by hand in the editor were not examined.
 
 It records one row in `workflow_failures` and posts one message to the Slack channel
 `#automation-alerts` with the workflow name, the last node, the execution id and the error message.
-In the local and test stacks, and in the deployment until a real account exists, the mock server
-receives that message. The recording and the alert do not depend on each other: if one fails, the
-other still happens. Neither is retried. If both fail, what remains is the stored execution of the
-workflow that failed and, for an intake run that reached the end, its row in `intake_runs`, if that
-could be written. A failed insert or alert does not fail the error workflow's own run, so nothing of
-that run is stored.
+In the local and test stacks the mock server receives that message. In the deployment it does too
+by default; with `slack` in `EGRESS_LIVE` the message [reaches Slack](deployment.md#outside-calls).
+The recording and the alert do not depend on each other: if one fails, the other still happens.
+Neither is retried. If both fail, what remains is the stored execution of the workflow that failed
+and, for an intake run that reached the end, its row in `intake_runs`, if that could be written. A
+failed insert or alert does not fail the error workflow's own run, so nothing of that run is
+stored.
 
 Before the message is stored or sent, the "Describe failure" node treats it as follows. Email
 addresses and long number sequences become `[redacted]`. Unless it is the intake's own message

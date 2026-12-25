@@ -193,7 +193,8 @@ fetch(`http://automation:5678/webhook/runs?skill=${process.argv[1]}`, {
 # Checks such a line. `refusal` takes the expected "<status> <body>". Everything else expects the
 # list: `run` also the successful run of a smoke inquiry at the given time (the list names no event),
 # `fixtures` also exactly the demo rows, `email-fixtures` exactly the two of them that came in as
-# email, as the email skill words them. The body is public, so it may be printed.
+# email, as the email skill words them, `report-fixtures` exactly the demo days of the nightly
+# report. The body is public, so it may be printed.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 run_log_check='
 const [wanted, value] = process.argv.slice(1);
@@ -237,6 +238,20 @@ if (wanted === "fixtures" || wanted === "email-fixtures") {
   });
   const listed = runs.map((run) => [run.input, run.output, run.duration_ms, run.result]);
   if (JSON.stringify(listed) !== JSON.stringify(fixtures)) fail("not the demo rows");
+}
+if (wanted === "report-fixtures") {
+  const rows = require("./db/fixtures/daily_reports.json")
+    .sort((a, b) => a.minutes_ago - b.minutes_ago);
+  // The day of a demo report is the UTC day of its time.
+  const fixtures = rows.map((row, index) => [
+    `report for ${String(runs[index]?.at).slice(0, 10)}` +
+      (row.inquiries === null ? "" : `: ${row.inquiries} inquiries`),
+    row.result === "ok" ? "row appended to the sheet" : `failed at ${row.failed_step}`,
+    row.duration_ms,
+    row.result,
+  ]);
+  const listed = runs.map((run) => [run.input, run.output, run.duration_ms, run.result]);
+  if (JSON.stringify(listed) !== JSON.stringify(fixtures)) fail("not the demo days");
 }'
 
 # Takes the skill, then the arguments of the check above. Polls: n8n serves a published workflow
@@ -344,6 +359,26 @@ assert_mailbox_workflow_is_left_unpublished() {
     printf '%s\n' "$log" | grep -qF "$line" || fail "the start did not print: $line"
   done
   step 'the mailbox workflow is imported and not published'
+}
+
+# Nor a Google sheet: the report workflow is imported, but not published, and the start says so.
+assert_report_workflow_is_left_unpublished() {
+  all=$(compose exec -T automation n8n list:workflow --onlyId 2>&1) ||
+    fail "listing the workflows failed: $all"
+  printf '%s\n' "$all" | grep -qxF fixwellReport0001 || fail 'the report workflow is not in n8n'
+  active=$(compose exec -T automation n8n list:workflow --active=true --onlyId 2>&1) ||
+    fail "listing the active workflows failed: $active"
+  if printf '%s\n' "$active" | grep -qxF fixwellReport0001; then
+    fail 'the report workflow is active without a Google sheet'
+  fi
+  log=$(compose logs --no-color automation 2>&1) || fail 'reading the log of automation failed'
+  for line in \
+    'not published: Nightly report (no Google sheet configured)' \
+    'left out fixwellCredGoogle1 (jwtAuth)' \
+    'settings: no Google sheet configured, no keys to remove'; do
+    printf '%s\n' "$log" | grep -qF "$line" || fail "the start did not print: $line"
+  done
+  step 'the report workflow is imported and not published'
 }
 
 # /webhook/ is routed publicly but matches no webhook: it must answer 404, without the editor page.
@@ -504,6 +539,8 @@ console.log(` | ${list("intake_runs", "event_ref")} | ${list("workflow_failures"
   step 'the run log is back to the fixture runs'
   wait_for_run_log inbound-email-imap email-fixtures
   step 'the run log shows the two email runs of the fixtures on their own'
+  wait_for_run_log google-workspace-apis report-fixtures
+  step 'the run log shows the demo days of the nightly report'
 }
 
 probe_image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' deploy/compose.yml | head -n 1)
@@ -514,6 +551,7 @@ up
 wait_for_webhooks
 assert_intake_reaches_the_mock
 assert_mailbox_workflow_is_left_unpublished
+assert_report_workflow_is_left_unpublished
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
 assert_no_page_on_bare_webhook_path

@@ -122,3 +122,31 @@ describe('the smoke test of the deployed image without a mailbox', () => {
     expect(body).toContain("'left out fixwellCredImap001 (imap)'");
   });
 });
+
+describe('the smoke test of the deployed image without a Google sheet', () => {
+  const smoke = read('scripts/deploy-smoke.sh');
+  const NAME = 'assert_report_workflow_is_left_unpublished';
+  const body = new RegExp(`^${NAME}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, 'm').exec(smoke)?.[0];
+
+  it('runs the check', () => {
+    expect(smoke).toMatch(new RegExp(`^${NAME}$`, 'm'));
+  });
+
+  it('wants the workflow imported, not active, and the start to say why', () => {
+    expect(body).toContain('n8n list:workflow --onlyId');
+    expect(body).toContain('n8n list:workflow --active=true --onlyId');
+    expect(body).toContain('fixwellReport0001');
+    for (const line of [
+      'not published: Nightly report (no Google sheet configured)',
+      'left out fixwellCredGoogle1 (jwtAuth)',
+      'settings: no Google sheet configured, no keys to remove',
+    ]) {
+      expect(body).toContain(line);
+    }
+  });
+
+  it('compares the report days of the run log with the fixtures after the reset', () => {
+    expect(smoke).toContain('require("./db/fixtures/daily_reports.json")');
+    expect(smoke).toMatch(/^ {2}wait_for_run_log google-workspace-apis report-fixtures$/m);
+  });
+});

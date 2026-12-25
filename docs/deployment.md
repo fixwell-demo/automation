@@ -43,10 +43,15 @@ webhooks, the health check and whatever else n8n serves without one.
 ### Start sequence
 
 At every start the `automation` container (`deploy/start.sh`) applies the
-[database migrations](runs-and-errors.md#migrations), creates the n8n credentials from its
-environment, imports the workflows in its image and publishes them, and only then starts n8n.
-Without a [mailbox](mailbox-intake.md#configuration) the mailbox intake is imported but not
-published, and the start prints `not published: Mailbox intake (no mailbox configured)`. The
+[database migrations](runs-and-errors.md#migrations), writes the
+[settings](nightly-report.md#what-is-stored) that come from its environment into the application
+database, creates the n8n credentials from that environment, imports the workflows in its image and
+publishes them, and only then starts n8n. A workflow whose optional variables are not set is
+imported but not published, and the start says so:
+`not published: Mailbox intake (no mailbox configured)` without a
+[mailbox](mailbox-intake.md#configuration), and
+`not published: Nightly report (no Google sheet configured)` without a
+[Google sheet](nightly-report.md#configuration). The
 workflows are published in file-name order, because n8n refuses to publish a workflow that calls
 an unpublished one: `inquiry-intake.json` comes before `mailbox-intake.json`. A
 workflow edited in the deployed editor is overwritten at the next start. The same holds for the six
@@ -58,9 +63,9 @@ At every start the credentials are written with the instance encryption key
 creates its data key only when the server starts. n8n reads both formats. The imported credentials
 are therefore not covered by n8n's key rotation, and are replaced from `.env` at each start anyway.
 
-A seventh, for the inbound mailbox, is made only when the mailbox variables are set
-([below](#variables-on-the-server)). One made earlier stays in n8n when the variables are removed:
-delete it in the editor.
+Two more are made only when their variables are set ([below](#variables-on-the-server)): one for
+the inbound mailbox and one for the Google service account. One made earlier stays in n8n when the
+variables are removed: delete it in the editor.
 
 Removing a workflow file from the repository does not retire the workflow in production: the
 import only adds and publishes. Unpublish or archive it in the editor as well.
@@ -73,9 +78,10 @@ failure handling.
 Real too: the application database, the error workflow, the run log and the reset.
 
 Not connected: no mailbox. The [mailbox intake](mailbox-intake.md) is in the image and is not
-published.
+published. No Google account or sheet: the [nightly report](nightly-report.md) is in the image too,
+and is published only when its variables are set.
 
-Mocked: the Claude API, HubSpot, Slack and the operations app are answered by the bundled mock
+Mocked: the Claude API, HubSpot, Slack, the operations app and Google's token and Sheets APIs are answered by the bundled mock
 server (`egress`) on the project's private network, with fixed answers. No real account is
 connected, and the workflow sends nothing beyond that server, so no inquiry leaves the machine.
 The mock keeps the last 200 requests it received, with their headers and bodies, in memory only.
@@ -190,6 +196,15 @@ about 20 an hour are processed, and the rest are never processed. Check
 [what the mail server has to guarantee](mailbox-intake.md#before-a-real-mailbox-is-connected)
 first.
 
+The Google variables are not among the twelve either. `GOOGLE_SERVICE_ACCOUNT_EMAIL`,
+`GOOGLE_SERVICE_ACCOUNT_KEY_B64` and `GOOGLE_SHEET_ID` are optional as a group, with
+`GOOGLE_SHEET_RANGE` (default `Daily!A:K`). With none of the three set, no Google credential is
+made and the server's `.env` needs no new line. With only some of them set, or with a value that
+fails [the checks](nightly-report.md#configuration), `automation` does not start, and so no
+workflow runs. With the three set, the [nightly report](nightly-report.md) is published. While the
+mock server stands in, it records `ok` although nothing reaches Google, and the key must be a
+generated throwaway one.
+
 ## Testing the deployment locally
 
 ```sh
@@ -202,8 +217,9 @@ secrets and a network of its own. It waits for the three webhooks, sends a signe
 that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
 requests for it. It checks that the run log lists the run of that inquiry, serves the failures and
 refuses an unknown skill. It runs without a mailbox, and checks that the mailbox workflow is
-imported and not active, that the other four are active and that the start says so. It then changes
-the three application tables, checks that `up` did not start `reset`, runs
+imported and not active, that the health, inquiry intake, error handler and run log workflows are
+active and that the start says so. It then changes
+three of the application tables, checks that `up` did not start `reset`, runs
 `docker compose run --rm -T reset` and checks that the tables and the run log
 hold the demo rows again, the two email runs also on their own under `inbound-email-imap`. It
 also checks that each database role is refused by the other database,
@@ -235,12 +251,15 @@ The command for the server to run every night, from the project's Compose file:
 docker compose run --rm -T reset
 ```
 
-It leaves `processed_events` empty and `intake_runs` and `workflow_failures` holding the demo rows.
+It leaves `processed_events` empty and `intake_runs`, `workflow_failures` and `daily_reports`
+holding the demo rows. Run between 23:50 and midnight UTC, it erases the outcome of that day's
+[nightly report](nightly-report.md#limits).
 The schedule is the server's and is not part of this repository. Details and exit codes are in
 [Run log, error handling and reset](runs-and-errors.md#reset).
 
 The reset does not clear:
 
+- the settings of the nightly report in `app_settings`, which come from `.env`;
 - failed executions in n8n's database, with the inquiry in clear, until pruned;
 - the mock server's list of its last 200 requests, in memory, gone when `egress` restarts.
 
@@ -264,3 +283,9 @@ The reset does not clear:
   has no trigger for its calls: each call fails to start, the mails are lost, and each batch gives
   one failure row and one alert. The older image accepts the newer database schema. Unpublish the
   mailbox workflow in the editor before such a rollback.
+- A rollback to an image without the nightly report leaves its workflow, the tables
+  `daily_reports` and `app_settings` and any Google credential in the database. Without the Google
+  variables the workflow is not published, and stays so. Had they been set, it would stay published
+  and fire at 23:50 UTC, while the older mock has no answer prepared for Google: expect a failure
+  row and an alert each night (inferred, not tried). Unpublish it in the editor before such a
+  rollback.

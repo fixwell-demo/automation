@@ -1,0 +1,246 @@
+# Nightly report
+
+## What it does
+
+The workflow in `workflows/nightly-report.json` appends one row of the day's figures to a Google
+Sheet at 23:50 UTC, through the Sheets REST API, as a Google service account. It is optional: it is
+published only when its [variables](#configuration) are set. It is built and proven against the
+project's mock server. No Google account or sheet exists for the demo.
+
+## The row
+
+The day is the current UTC day. Columns B to I and K are computed from the rows of `intake_runs`
+dated that day (the [run log](runs-and-errors.md#what-is-stored): website and email inquiries that
+reached the end of the pipeline), and column J from the rows of `workflow_failures`.
+
+| Column | Value              | What it holds                                                      |
+| ------ | ------------------ | ------------------------------------------------------------------ |
+| A      | `day`              | the UTC day, as text (`YYYY-MM-DD`)                                |
+| B      | `inquiries`        | all runs of the day                                                |
+| C      | `form`             | runs of channel `form`                                             |
+| D      | `email`            | runs of channel `email`                                            |
+| E      | `emergency`        | runs with urgency `emergency`                                      |
+| F      | `soon`             | runs with urgency `soon`                                           |
+| G      | `routine`          | runs with urgency `routine`                                        |
+| H      | `fallback`         | runs whose classification source is `fallback`                     |
+| I      | `with_failed_step` | runs with the result `error`                                       |
+| J      | `failures`         | failures recorded that day, of any workflow, the report's included |
+| K      | `avg_duration_ms`  | average `duration_ms` of the day's runs, rounded; 0 without any    |
+
+The figures are counts and one average. The row holds no name, address, phone number, message or
+event id. No header row is written, and the values are sent as `RAW`, so the sheet does not
+interpret them.
+
+## The steps
+
+1. **`Every night`** fires on the cron expression `50 23 * * *`, in the workflow's time zone, UTC.
+2. **`Claim the day`** inserts today's row into `daily_reports`. Whoever inserts it reports that
+   day, so a day is reported once, also when the workflow fires twice:
+
+   ```sql
+   WITH ins AS (INSERT INTO daily_reports (day) VALUES ((now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING RETURNING day) SELECT EXISTS (SELECT 1 FROM ins) AS claimed, (now() AT TIME ZONE 'UTC')::date::text AS day
+   ```
+
+3. **`New day?`** goes on with a newly claimed day. **`Already reported?`** ends the run quietly
+   when the day is plainly claimed already; any other answer is a database failure.
+4. **`Read figures`** computes the figures and reads the three [settings](#what-is-stored) in one
+   statement. **`Figures read?`** goes on only with a count and all three settings, so that no
+   request is sent with an empty id.
+5. **`Sign assertion`** signs the service account's assertion.
+6. **`Get access token`** exchanges it for an access token. **`Token received?`** requires status
+   200 and a non-empty `access_token`.
+7. **`Append row`** sends the row. **`Row appended?`** requires status 200 and
+   `updates.updatedRows` equal to 1.
+8. **`Mark done`** sets the day to `ok`, with the number of inquiries and the duration.
+
+The workflow has no Code node. Its expressions and nodes run in n8n's main process, so neither the
+assertion nor the access token is handed to the task runner.
+
+## Authentication
+
+The workflow performs Google's service-account flow itself. n8n's own Google credential is not
+used, because it fetches its token from Google directly, which the outbound host `egress` and the
+mock cannot stand in for.
+
+`Sign assertion` (n8n's JWT node, RS256) signs these claims:
+
+| Claim   | Value                                          |
+| ------- | ---------------------------------------------- |
+| `iss`   | the service account's email address            |
+| `scope` | `https://www.googleapis.com/auth/spreadsheets` |
+| `aud`   | `https://oauth2.googleapis.com/token`          |
+| `iat`   | now, in seconds                                |
+| `exp`   | `iat` + 300                                    |
+
+Both requests go through `egress`. Each has a timeout of 10 seconds and is tried a second time,
+a second later, only when no answer came. An answer with an error status is not retried.
+
+The token request is a form:
+
+```
+POST http://egress:8080/google-oauth/token
+
+grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
+assertion=<the signed assertion>
+```
+
+The append request carries `Authorization: Bearer <access token>`:
+
+```
+POST http://egress:8080/google-sheets/v4/spreadsheets/<sheet id>/values/<range>:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS
+
+{"values": [[<day>, <the ten figures>]]}
+```
+
+The sheet id and the range are URL-encoded. The encoding used leaves `!` as it is, so the default
+range is sent as `Daily!A%3AK`. That is valid in a URL path; it was not tried against Google.
+
+A forwarding proxy in place of the mock would have to map `/google-oauth` to
+`oauth2.googleapis.com` and `/google-sheets` to `sheets.googleapis.com`. None exists.
+
+## What is stored
+
+**n8n's execution history.** n8n saves neither successful nor failed runs of this workflow. A
+stored failed run would contain the access token and the signed assertion (observed with n8n
+3.7.6). With saving off, a failed run was observed to leave a row marked as deleted, holding the
+workflow and the trigger item but no node's output.
+
+This does not cover a run started by hand in the editor. Such a run was observed to be stored, with
+the assertion and the access token. It also claims the day, so the 23:50 run of that day then ends
+quietly, and in n8n 3.7.6 a manual run does not start the error workflow.
+
+**The day's outcome**, in `daily_reports` of the application database:
+
+| Column        | What it holds                                                    |
+| ------------- | ---------------------------------------------------------------- |
+| `day`         | the UTC day, the key                                             |
+| `at`          | when the day was claimed                                         |
+| `result`      | `pending`, `ok` or `error`                                       |
+| `failed_step` | `token`, `append` or `database` after a failure, otherwise empty |
+| `inquiries`   | the count, only for `ok`                                         |
+| `duration_ms` | from the claim to the outcome                                    |
+
+`pending` means claimed with no outcome written: the report is running, or it ended without
+writing one. The [run log](runs-and-errors.md#run-log-endpoint) does not serve pending days.
+
+**The settings.** A workflow cannot read the environment here, and n8n Variables are a paid
+feature. At every start `scripts/n8n/settings.cjs` writes `google_service_account_email`,
+`google_sheet_id` and `google_sheet_range` into the table `app_settings`, and removes them when
+the variables are removed. None of them is a secret, and the nightly reset leaves them alone.
+
+**The key** is in the n8n credential "Google service account" (`jwtAuth`), which n8n stores
+encrypted. Removing the variables later does not remove it: the credential stays in n8n's database,
+with the key, until it is deleted in the editor.
+
+## Failures
+
+Each failure ends the run in a Stop and Error node with a fixed message. A node before it keeps
+only the day and the step, so that no answer, token or assertion reaches the message.
+
+| Message                           | When                                                                                                               |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `nightly report failed: token`    | signing fails; the token request gets no answer on both tries; the answer is not 200 or holds no access token      |
+| `nightly report failed: append`   | the append request gets no answer on both tries; the answer is not 200 or does not report one appended row         |
+| `nightly report failed: database` | the claim fails or returns no plain yes or no; the figures cannot be read; a setting is missing; `Mark done` fails |
+
+The day is marked `error` with the step, except after a failed claim or a failed `Mark done`. If
+marking fails, the run still ends in the Stop node and the day stays `pending`.
+
+The [error workflow](runs-and-errors.md#error-workflow) records one row in `workflow_failures` and
+posts one alert: the workflow name `Nightly report`, the execution id, the last node (for example
+`Stop: token`) and the message. When the application database cannot be used, the alert is posted
+but no row is written.
+
+The public run log shows a failed day under `google-workspace-apis` as `report for <day>` with
+`failed at <step>`. In the failures view (`workflow-error-handling`) the same failure reads
+`unhandled error in Stop: <step>`.
+
+A failed day keeps its claim and is not retried. A run missed while the server is down is not made
+up: that is n8n's default. In a throwaway n8n 3.7.6, a server that was down at the scheduled time
+and started again 144 seconds later did not run it, while a run 56 seconds late still ran. A
+missed night leaves no row and raises no alert.
+
+If `Mark done` fails after the row was appended, the sheet has the row, the day stays `pending`,
+and the alert says `database`. If the day's row is deleted while the report runs, the run ends
+without an error and the day can be reported again. A run cut off by its timeout of 120 seconds or
+by a restart can leave the day `pending` with no alert (not tried for this workflow).
+
+## Limits
+
+- Proven against the mock only. No Google account or sheet exists for the demo.
+- While `egress` is the mock, a configured report records `ok` and the run log says
+  `row appended to the sheet`, although nothing reached Google.
+- The mock keeps the requests it receives in memory, the signed assertion among them. Use a
+  generated throwaway key with it, never the key of a real service account.
+- With Google, the sheet must be shared with the service account as an editor, and the Sheets API
+  must be enabled in the account's project.
+- Once a day, at a fixed time in UTC. What arrives between the run and midnight is in no report.
+- The figures are of what the tables hold at that moment. The nightly
+  [reset](runs-and-errors.md#reset) empties them: after a reset earlier that day, only the demo
+  rows it dates to that day and the runs since are counted. A reset between 23:50 and midnight UTC
+  erases that day's outcome and frees its claim. When the server runs the reset is not part of this
+  repository.
+- The second try follows a request that got no answer, which the sheet may have taken all the
+  same: the row can then be there twice.
+- Not tried: anything against Google, including what it answers for a sheet that is not shared or
+  does not exist and how it treats the path; a forwarding proxy; a timeout or restart in the middle
+  of a report.
+
+## Configuration
+
+| Variable                         | What it is                                      | Default     |
+| -------------------------------- | ----------------------------------------------- | ----------- |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL`   | the service account's email address             | none        |
+| `GOOGLE_SERVICE_ACCOUNT_KEY_B64` | its PEM private key, base64-encoded on one line | none        |
+| `GOOGLE_SHEET_ID`                | the id from the sheet's address                 | none        |
+| `GOOGLE_SHEET_RANGE`             | the sheet and columns to append to              | `Daily!A:K` |
+
+None of them is required, and a server that does not use the report needs no new line in `.env`.
+The first three are a group: all or none. A value of blanks only counts as not set.
+
+Encode the key file and put the output after the variable name:
+
+```sh
+base64 < key.pem | tr -d '\n'
+```
+
+```sh
+GOOGLE_SERVICE_ACCOUNT_KEY_B64=<base64 of the key file>
+```
+
+The value must decode to an RSA private key in PEM form. The email address must have the shape of
+one. The sheet id is 1 to 200 letters, digits, `-` or `_`. The range is at most 100 characters
+without control characters, and is checked also without the group.
+
+A range with a quoted sheet name goes in double quotes in `.env`; without them Compose cannot parse
+the file, because of the `!`:
+
+```sh
+GOOGLE_SHEET_RANGE="'My Sheet'!A:K"
+```
+
+A partly set or invalid group stops the start with a message that names the variable. In the
+deployment this stops the whole `automation` container, so the other workflows do not start either.
+Locally `npm run up` stops before it imports the credentials and workflows.
+
+Without the group the workflow is imported and not published, and the start prints
+`not published: Nightly report (no Google sheet configured)`.
+
+## Tests
+
+- `tests/integration/nightly-report.test.ts`: the signed assertion and both requests, the eleven
+  values, the second firing of a day, a day of zeros, the failures with their alert and what is
+  left stored, against the mock server. The committed schedule cannot be waited for, so the test
+  builds from the committed file a copy that fires every 10 seconds, differing only in id, name and
+  schedule, and removes it afterwards. The key pair is generated at run time.
+- `tests/unit/workflow-wiring.test.ts`: no Code node, the ways out of every step, the statements,
+  the request shapes, that no answer reaches a Stop node, and the save settings.
+- `tests/unit/build-credentials.test.ts`: the group, the checks of its values, the credential and
+  the masking of the key.
+- `tests/unit/import-credentials-script.test.ts`: a failed credential import does not print the key.
+- `tests/unit/settings.test.ts`: the three settings written and removed.
+- `tests/unit/import-script.test.ts` and `tests/unit/start-script.test.ts`: the workflow published
+  or left out.
+- `tests/unit/runs-code.test.ts` and `tests/integration/runs.test.ts`: the report days in the run
+  log.
+- `tests/integration/app-database.test.ts`: the two tables, the settings and the reset.

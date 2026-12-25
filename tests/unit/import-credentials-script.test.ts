@@ -1,5 +1,6 @@
 // scripts/import-credentials.sh against a stand-in for `docker`: the script it runs in the
 // container is run for real, with a stand-in for `n8n`.
+import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -36,6 +37,7 @@ const SECRETS = {
   ANTHROPIC_API_KEY: 'value-of-claude',
   HUBSPOT_ACCESS_TOKEN: 'value-of-hubspot',
   SLACK_BOT_TOKEN: 'value-of-slack',
+  APP_DB_PASSWORD: 'value-of-app-db',
 };
 
 describe('import-credentials.sh', { timeout: 30_000 }, () => {
@@ -49,6 +51,16 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
       {
         ...process.env,
         ...SECRETS,
+        // A mailbox set in the shell that runs the tests must not change what is printed.
+        IMAP_HOST: '',
+        IMAP_USER: '',
+        IMAP_PASSWORD: '',
+        IMAP_PORT: '',
+        IMAP_SECURE: '',
+        GOOGLE_SERVICE_ACCOUNT_EMAIL: '',
+        GOOGLE_SERVICE_ACCOUNT_KEY_B64: '',
+        GOOGLE_SHEET_ID: '',
+        GOOGLE_SHEET_RANGE: '',
         PATH: `${directory}${delimiter}${process.env['PATH'] ?? ''}`,
         STUB_LOG: log,
         STUB_SCRIPTS: join(ROOT, 'scripts/n8n'),
@@ -84,12 +96,27 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
         'imported fixwellCredClaude1 (anthropicApi)',
         'imported fixwellCredHubspt1 (hubspotAppToken)',
         'imported fixwellCredSlack01 (slackApi)',
+        'imported fixwellCredAppDb01 (postgres)',
+        'left out fixwellCredImap001 (imap): IMAP_HOST, IMAP_USER and IMAP_PASSWORD are not set',
+        'left out fixwellCredGoogle1 (jwtAuth): GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_SERVICE_ACCOUNT_KEY_B64 and GOOGLE_SHEET_ID are not set',
         '',
       ].join('\n'),
       stderr: '',
     });
     expect(readFileSync(`${log}.mode`, 'utf8').trim()).toBe('-rw-------');
     expect(existsSync(inputFile())).toBe(false);
+  });
+
+  it('creates the mailbox credential when its variables are set', async () => {
+    const result = await importCredentials({
+      IMAP_HOST: 'imap.example.com',
+      IMAP_USER: 'intake',
+      IMAP_PASSWORD: 'value-of-mailbox',
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('\nimported fixwellCredImap001 (imap)\n');
+    expect(result.stdout).not.toContain('left out fixwellCredImap001');
   });
 
   it('propagates a failed import, masked, and still removes the file', async () => {
@@ -102,6 +129,30 @@ describe('import-credentials.sh', { timeout: 30_000 }, () => {
     // run() turns a secret that got through into ***, so this covers every one of them.
     expect(`${result.stdout}${result.stderr}`).not.toContain('***');
     expect(existsSync(inputFile())).toBe(false);
+  });
+
+  it('keeps the Google key out of the output of a failed import, line by line', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const encoded = Buffer.from(privateKey).toString('base64');
+
+    const result = await importCredentials({
+      STUB_IMPORT_EXIT: '3',
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: 'reports@example.com',
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: encoded,
+      GOOGLE_SHEET_ID: 'invented-sheet',
+    });
+
+    expect(result.code).toBe(3);
+    expect(result.stderr).toContain('"privateKey":"[masked]"');
+    const output = `${result.stdout}${result.stderr}`;
+    const lines = privateKey.split('\n').filter((line) => line && !line.startsWith('-----'));
+    expect(lines.length).toBeGreaterThan(20);
+    // Booleans: a failure must not print the key.
+    expect([encoded, ...lines].filter((part) => output.includes(part)).length).toBe(0);
   });
 
   it('stops before the import when a variable is empty', async () => {

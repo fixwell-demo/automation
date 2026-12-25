@@ -15,7 +15,7 @@ each part.
 - Self-hosted **n8n** in Docker, workflows versioned as JSON and imported on deploy
 - Inquiry intake: signed webhook → validation → masking → AI classification → **HubSpot** deal → **Slack** alert
 - Inbound email (IMAP) into the same pipeline
-- **Google Sheets** and **Gmail** steps
+- A nightly report appended to a **Google Sheet**, and **Gmail** steps
 - Error workflow with alerts, and a test harness that runs every workflow against fixtures
 
 ## Demonstrated features
@@ -26,10 +26,12 @@ each part.
 | Inquiry intake with masking and AI classification in n8n       | built, runs locally against mocks                                                                |
 | HubSpot contacts and deals created from inquiries              | built, runs locally against mocks                                                                |
 | Slack alerts with action buttons                               | alert with buttons built, runs locally against mocks; handling the Acknowledge action is planned |
-| Google Sheets and Gmail steps                                  | planned                                                                                          |
-| Inbound email processed over IMAP                              | planned                                                                                          |
-| Sending domain with SPF, DKIM and DMARC                        | planned                                                                                          |
-| Error workflow, retries and a tested failure path              | planned                                                                                          |
+| Google Sheets and Gmail steps                                  | nightly Sheets report built, runs locally against mocks; Gmail steps planned                     |
+| Inbound email processed over IMAP                              | built, runs locally against a local mail server and mocks                                        |
+| Sending domain with SPF, DKIM and DMARC                        | record check built and tested; no mail provider or records for the demo domain yet               |
+| Error workflow, retries and a tested failure path              | built, runs locally against mocks                                                                |
+| Public run log with masked values                              | built, runs locally                                                                              |
+| Application database with migrations and a reset to demo data  | built, runs locally                                                                              |
 
 Deployment to `flows.fixwelldemo.com` is automated from `main`
 ([docs/deployment.md](docs/deployment.md)). `showcase.yml` lists each feature and marks it
@@ -42,6 +44,38 @@ A signed webhook takes an inquiry, checks it against its contract, classifies it
 writes a HubSpot contact and deal, posts a Slack alert and forwards the result to the
 operations app. Locally, the mock server answers for all of these services.
 [How it works, what each service receives and how to try it](docs/inquiry-intake.md).
+
+## Inbound email
+
+A second workflow reads a mailbox over IMAP and hands each inquiry to the same pipeline, without
+the forward to the operations app. Locally a mail server in the stack stands in for the mailbox.
+The deployment has none.
+[What is taken from a mail, what is skipped and the limits](docs/mailbox-intake.md).
+
+## Nightly report
+
+A scheduled workflow appends the day's figures, counts and an average duration, to a Google Sheet as
+a service account. It is optional and runs only with its variables set. Locally the mock server
+answers for Google; no Google account exists for the demo.
+[The row, authentication, failures and limits](docs/nightly-report.md).
+
+## Run log and errors
+
+Inquiries that get through the pipeline are recorded with masked values. Failed executions of the
+intake, the mailbox intake, the nightly report and the run log are recorded and announced to Slack
+(the mock server locally), within stated limits. A public read-only endpoint serves both lists, and
+the days of the nightly report.
+[What is stored, the error workflow, the run log and the reset](docs/runs-and-errors.md).
+
+## Sending domain records
+
+A script reads a domain's SPF, DKIM and DMARC records from DNS and reports what is missing, broken
+or weak. No mail provider has been set up for the demo's domain yet.
+[The record template, what is checked and what is not](docs/email-deliverability.md).
+
+```sh
+npm run dns:check -- --domain example.com --dkim-selector sel1
+```
 
 ## Running it locally
 
@@ -59,13 +93,21 @@ You need Docker with Compose, and Node 22.18 or newer.
    cp .env.example .env
    ```
 
-   Fill in `POSTGRES_PASSWORD`, `DB_POSTGRESDB_PASSWORD`, `N8N_ENCRYPTION_KEY` and
-   `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with `openssl rand -hex 24`.
+   Fill in `POSTGRES_PASSWORD`, `DB_POSTGRESDB_PASSWORD`, `APP_DB_PASSWORD`,
+   `N8N_ENCRYPTION_KEY` and `N8N_RUNNERS_AUTH_TOKEN`. You can generate each one with
+   `openssl rand -hex 24`.
 
    Also fill in the secrets of the services the workflows call: `INBOUND_HMAC_SECRET`,
    `OPS_APP_HMAC_SECRET`, `ANTHROPIC_API_KEY`, `HUBSPOT_ACCESS_TOKEN` and `SLACK_BOT_TOKEN`.
    With the bundled mock server any made-up non-empty value works. Do not use real keys with
    the mock server, because it records what it receives.
+
+   The local mail server is started with `IMAP_USER` and `IMAP_PASSWORD`: keep the `IMAP_*`
+   values of `.env.example` and make up a password of letters and digits. A `.env` created before
+   these lines existed needs them added.
+
+   The `GOOGLE_*` lines can stay empty: they are for the optional
+   [nightly report](docs/nightly-report.md#configuration).
 
    The last required value is the password hash from the next step.
 
@@ -80,11 +122,19 @@ You need Docker with Compose, and Node 22.18 or newer.
 
 4. Keep `N8N_SECURE_COOKIE=false`, as set in `.env.example`, for local use over plain http.
 
-5. Start the stack, import the credentials, then import and publish the workflows:
+5. Start the stack, migrate the application database, import the credentials, then import and
+   publish the workflows:
 
    ```sh
    npm run up
    ```
+
+   The database roles and their passwords are set only when the database volume is first created.
+   A volume created before `APP_DB_PASSWORD` or `DB_POSTGRESDB_PASSWORD` existed, or a changed
+   database password, needs `docker compose down -v` once, which deletes the local n8n data.
+
+   With the stack running, `npm run db:migrate` applies new database migrations and writes the
+   settings from the environment, and `npm run data:reset` puts the demo rows back.
 
 6. Open the editor at `http://localhost:5678`. Log in with `N8N_INSTANCE_OWNER_EMAIL` from
    `.env` (default `owner@example.com`) and the password you hashed.
@@ -104,9 +154,11 @@ You need Docker with Compose, and Node 22.18 or newer.
    npm run down
    ```
 
-The mock server listens on `http://127.0.0.1:8089`. You can override the network range and
-the two host ports with `COMPOSE_SUBNET` (default `10.213.178.0/24`), `N8N_HOST_PORT`
-(default `5678`) and `MOCKS_HOST_PORT` (default `8089`). If you change `N8N_HOST_PORT`, set
+The mock server listens on `http://127.0.0.1:8089`, and the local mail server takes SMTP on
+port `3025` and serves its API on `8090`. You can override the network range and the host ports
+with `COMPOSE_SUBNET` (default `10.213.178.0/24`), `N8N_HOST_PORT` (default `5678`),
+`MOCKS_HOST_PORT` (default `8089`), `MAIL_SMTP_HOST_PORT` (default `3025`) and
+`MAIL_API_HOST_PORT` (default `8090`). If you change `N8N_HOST_PORT`, set
 `N8N_WEBHOOK_URL` (default `http://localhost:5678/`) to match, or the editor shows webhook
 addresses on the old port.
 
@@ -129,24 +181,31 @@ It runs three layers in order:
 - Workflow lint (`npm run lint:workflows`): the committed workflow files are in normalised
   form and pass the checks for embedded credentials, known token formats, literal values
   under secret-looking keys, and email addresses outside `example.com`.
-- Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint
-  including its command line, the event contracts and the table of inquiry cases (with a test
-  that the cases notice every rule of the contract), the signing helper, the credential
-  builder, the failure paths of the import scripts against a stub `docker`, and the masking of
-  secrets in test output. They do not need Docker.
-- Integration tests (`npm run test:integration`): start the real stack with generated
-  secrets. They check health, authentication on the editor API, which parts of the
-  public API are switched off, the imported and published webhook, request recording by the mock server, a
-  database role without superuser rights, non-root containers, loopback-only ports, the
-  imported credentials, the outbound address rules and the export round trip. The gate and
-  pipeline tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed events and
-  check the answers and what the mock server received.
+- Unit tests (`npm run test:unit`): the mock server, the workflow normaliser, the lint including its
+  command line, the event contracts and the table of inquiry cases (with a test that the cases
+  notice every rule of the contract), the signing helper, the builder of test mail, the credential
+  builder, the migration runner, the settings writer, the reset, the Code nodes of the intake, the mailbox
+  intake, the error workflow and the run log, the workflow wiring,
+  the deployment files, the failure paths of the import scripts against a stub `docker`, the
+  masking of secrets in test output, and the
+  [sending-domain record check](docs/email-deliverability.md#tests) including its command line
+  against a fake DNS server. They do not need Docker.
+- Integration tests (`npm run test:integration`): start the real stack with generated secrets. They
+  check health, authentication on the editor API, which parts of the public API are switched off,
+  the imported and published webhook, request recording by the mock server, delivery to the local
+  mail server, a database role without superuser rights, non-root containers, loopback-only ports,
+  the imported credentials, the outbound address rules, the export round trip, the application database, the error workflow and the run
+  log, the [nightly report](docs/nightly-report.md#tests), and the
+  [mailbox intake](docs/mailbox-intake.md#tests), including an outage of the mail server. The gate and pipeline
+  tests of the [inquiry intake](docs/inquiry-intake.md#tests) post signed
+  events and check the answers and what the mock server received.
 
-The integration run needs Docker and takes a few minutes once the images are downloaded.
+The integration run needs Docker and takes about thirteen minutes once the images are downloaded.
 It uses a fixed project name and fixed ports, so run one at a time; a run that was
 interrupted is cleaned up by the next run.
 Set `KEEP_STACK=1` to keep the test stack running after a run whose startup succeeded. It
-listens on `http://127.0.0.1:15678` (n8n) and `http://127.0.0.1:18089` (mocks). Its owner
+listens on `http://127.0.0.1:15678` (n8n), `http://127.0.0.1:18089` (mocks) and, for the mail
+server, on `13025` (SMTP), `13143` (IMAP) and `18090` (API). Its owner
 password is generated for the run and not stored, so use it to inspect containers and
 webhooks, not to log in to the editor.
 
@@ -166,15 +225,17 @@ npm run workflows:export
 The export skips archived workflows and lints the directory afterwards. It does not delete
 files, so remove the old file yourself after renaming, deleting or archiving a workflow.
 
-Deleting a workflow file does not retire the workflow in an existing database, because the
-import only adds and publishes. Unpublish or archive it in the editor as well.
-
 ```sh
 npm run workflows:import
 ```
 
-The import, also run by `npm run up`, imports every file and publishes it. It fails if any
-workflow does not become active. Export your editor changes before you run it.
+The import, also run by `npm run up`, imports every file and publishes it, in file-name order.
+Without a configured mailbox the mailbox intake is imported but not published, and without a
+configured Google sheet the nightly report. The import fails if a workflow it publishes does not become active. Export your editor changes before you run it.
+
+It also unpublishes every published workflow that no file holds, including one made by hand in the
+editor, and prints `unpublished: <id> (not in the repository)` for each. It does not delete it. To
+keep a workflow made in the editor, export it first.
 
 Credentials are never exported and are not stored in the repository.
 `npm run lint:workflows` rejects files with embedded credentials, known token formats,
@@ -189,9 +250,9 @@ scans the whole history with gitleaks.
 `mocks/` holds a small HTTP server without dependencies. It stands in for the external APIs
 the workflows call. It records every request under `/<service>/...`, and you can
 program its responses through `/__control/...`. By default it answers the calls of the
-inquiry intake with success responses. It is part of the local and test stacks, and until real
-accounts exist it also stands in for the external services in the
-[deployment](docs/deployment.md#what-is-real-and-what-is-a-mock-in-the-deployment).
+inquiry intake with success responses. It is part of the local and test stacks. In the deployment it
+answers by default, behind a forwarding proxy, and a service listed in `EGRESS_LIVE`
+[reaches its real host](docs/deployment.md#outside-calls).
 
 ## Security notes
 

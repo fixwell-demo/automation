@@ -14,18 +14,21 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       # Read once by the init script, which creates the role n8n connects with.
       N8N_DB_PASSWORD: ${DB_POSTGRESDB_PASSWORD:?set DB_POSTGRESDB_PASSWORD in .env}
+      # Read by the same script, for the role that owns the application database.
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres/init-n8n-role.sh:/docker-entrypoint-initdb.d/init-n8n-role.sh:ro
     healthcheck:
-      # A real query as n8n: pg_isready alone also passes when the role was never created (an
+      # A real query as each role: pg_isready alone also passes when a role was never created (an
       # interrupted first start, a volume that was not empty). Over TCP on purpose: the temporary
       # server that runs the init scripts listens on the socket only.
       test:
         - CMD-SHELL
         - >-
           pg_isready -h 127.0.0.1 -U n8n -d n8n &&
-          psql -h 127.0.0.1 -U n8n -d n8n -Atc 'select 1'
+          psql -h 127.0.0.1 -U n8n -d n8n -Atc 'select 1' &&
+          psql -h 127.0.0.1 -U fixwell_app -d fixwell -Atc 'select 1'
       interval: 5s
       timeout: 3s
       retries: 20
@@ -57,6 +60,23 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
       HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:?set HUBSPOT_ACCESS_TOKEN in .env}
       SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:?set SLACK_BOT_TOKEN in .env}
+      # The application database: for scripts/migrate.sh, the reset and the n8n credential.
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+
+      # The mailbox of the intake, turned into a credential like the secrets above. All of host,
+      # user and password, or none: without them no mailbox credential is made.
+      IMAP_HOST: ${IMAP_HOST:-}
+      IMAP_PORT: ${IMAP_PORT:-}
+      IMAP_SECURE: ${IMAP_SECURE:-}
+      IMAP_USER: ${IMAP_USER:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+
+      # The Google sheet of the nightly report: the service account's address and base64-encoded
+      # key, and the sheet id, all three or none. The range has a default.
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: ${GOOGLE_SERVICE_ACCOUNT_EMAIL:-}
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: ${GOOGLE_SERVICE_ACCOUNT_KEY_B64:-}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      GOOGLE_SHEET_RANGE: ${GOOGLE_SHEET_RANGE:-}
 
       # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
       # default, set here so that it cannot change unnoticed.
@@ -71,6 +91,8 @@ services:
       # Seconds (default 60) before a Code node is cancelled, so that a stuck one cannot hold an
       # execution slot for long. Set on the runners too.
       N8N_RUNNERS_TASK_TIMEOUT: '20'
+      # Seconds (default 60) a Code node waits for a runner before it fails.
+      N8N_RUNNERS_TASK_REQUEST_TIMEOUT: '20'
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN:?set N8N_RUNNERS_AUTH_TOKEN in .env}
 
       # Turns off API keys and the documentation page. The /api/v1 routes stay registered.
@@ -108,6 +130,7 @@ services:
       - n8n-data:/home/node/.n8n
       - ./workflows:/workflows:ro
       - ./scripts/n8n:/fixwell:ro
+      - ./db:/db:ro
     ports:
       - 127.0.0.1:${N8N_HOST_PORT:-5678}:5678
     healthcheck:
@@ -137,6 +160,42 @@ services:
     networks:
       default:
         aliases: [egress]
+
+  # Stands in for the mailbox, locally and in the tests only: it accepts mail over SMTP and serves
+  # it over IMAP. Mail is kept in memory. The deployment never has it.
+  mail:
+    <<: *service
+    image: greenmail/standalone:2.1.18@sha256:11ba29c211422f2fcceeec22b963fa7cec888a6737a754bfefaf45ea5098a73a
+    environment:
+      # Its own default options switch authentication off. An account is <login>@example.com.
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.all
+        -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.users=${IMAP_USER:?set IMAP_USER in .env}:${IMAP_PASSWORD:?set IMAP_PASSWORD in .env}@example.com
+      JAVA_OPTS: -Djava.net.preferIPv4Stack=true -Xmx128m
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    mem_limit: 256m
+    # SMTP to send test mail to, and the API that lists and removes it, which asks for no login.
+    # IMAP stays inside the network.
+    ports:
+      - 127.0.0.1:${MAIL_SMTP_HOST_PORT:-3025}:3025
+      - 127.0.0.1:${MAIL_API_HOST_PORT:-8090}:8080
+    healthcheck:
+      # The image has no curl or wget.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080;
+          printf "GET /api/service/readiness HTTP/1.0\r\n\r\n" >&3;
+          grep -q " 200 " <&3
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
 volumes:
   postgres-data:

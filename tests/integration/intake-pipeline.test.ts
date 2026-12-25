@@ -5,8 +5,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
+import { clearFormEvents, intakeRuns, renameTable, type IntakeRun } from '../helpers/app-db.ts';
 import {
   activeExecutions,
+  deleteCredential,
   executionError,
   INTAKE_WORKFLOW_ID,
   latestExecution,
@@ -15,7 +17,7 @@ import {
 import { mockRequests, postInquiry, resetMock, type MockRequest } from '../helpers/intake.ts';
 import { validator } from '../helpers/schema.ts';
 import { sign } from '../helpers/signing.ts';
-import { ROOT } from './env.ts';
+import { ROOT, runScript, SCRIPT_TIMEOUT_MS, succeeded } from './env.ts';
 
 interface Inquiry {
   inquiry_id: number;
@@ -175,7 +177,11 @@ const claudeAnswers = (content: unknown[], stopReason = 'end_turn'): Promise<voi
     body: { id: 'msg_test', type: 'message', content, stop_reason: stopReason },
   });
 
-beforeEach(resetMock);
+// This file alone sends more inquiries than the hourly cap lets through: each test starts at zero.
+beforeEach(async () => {
+  await clearFormEvents();
+  await resetMock();
+});
 
 describe('an inquiry when every service answers', () => {
   it('is classified, put into the CRM, announced and forwarded', async () => {
@@ -308,6 +314,14 @@ describe('an inquiry when every service answers', () => {
       },
       crm: { contact_id: '9001', deal_id: '7001' },
     });
+  });
+
+  it('is recorded as one of the form', async () => {
+    const run = await triage();
+    const ref = run.event.id.slice(0, 8);
+
+    await expect.poll(() => intakeRuns(ref), { timeout: 30_000 }).toHaveLength(1);
+    expect((await intakeRuns(ref))[0]).toMatchObject({ channel: 'form', forward_ok: true });
   });
 
   it('is listed as running until the last call has been answered', async () => {
@@ -549,17 +563,19 @@ describe('a message that tries to give instructions', () => {
   });
 
   it('is redacted by the same code wherever it is redacted', () => {
-    const file = readFileSync(join(ROOT, 'workflows/inquiry-intake.json'), 'utf8');
-    const { nodes } = JSON.parse(file) as {
-      nodes: { name: string; parameters: { jsCode?: string } }[];
-    };
-    const [first, second] = ['Build Claude request', 'Read classification'].map((name) => {
+    const block = (workflow: string, name: string): string | undefined => {
+      const file = readFileSync(join(ROOT, 'workflows', workflow), 'utf8');
+      const { nodes } = JSON.parse(file) as {
+        nodes: { name: string; parameters: { jsCode?: string } }[];
+      };
       const code = nodes.find((node) => node.name === name)?.parameters.jsCode ?? '';
       return /\/\/ redaction: begin[\s\S]*?\/\/ redaction: end/.exec(code)?.[0];
-    });
+    };
+    const first = block('inquiry-intake.json', 'Build Claude request');
 
     expect(first).toContain('const redact =');
-    expect(second).toBe(first);
+    expect(block('inquiry-intake.json', 'Read classification')).toBe(first);
+    expect(block('error-handler.json', 'Describe failure')).toBe(first);
   });
 
   it('does not carry the name of the customer to the model', async () => {
@@ -796,5 +812,201 @@ describe('a step that fails', () => {
     const run = await triage();
 
     expect(run.failure).toBe(failureOf('hubspot_contact, slack, ops_app'));
+  });
+});
+
+/** The first 8 hex characters of the normalised id. */
+const refOf = (id: string): string =>
+  id
+    .toLowerCase()
+    .replace(/^urn:uuid:/, '')
+    .slice(0, 8);
+
+async function onlyRun(event: Event): Promise<IntakeRun> {
+  const found = await intakeRuns(refOf(event.id));
+  expect(found).toHaveLength(1);
+  return found[0] as IntakeRun;
+}
+
+describe('the run log', () => {
+  const allOk = { contact_ok: true, deal_ok: true, slack_ok: true, forward_ok: true };
+
+  it('has one row for a run, with masked values only', async () => {
+    const delayMs = 1500;
+    await program({ service: 'slack', path: SLACK, delayMs });
+    const started = Date.now();
+    const run = await triage();
+    const elapsed = Date.now() - started;
+
+    expect(run.failure).toBeUndefined();
+    const row = await onlyRun(run.event);
+    expect(row).toMatchObject({
+      ...allOk,
+      event_ref: refOf(run.event.id),
+      service_type: 'plumbing',
+      urgency: 'soon',
+      classification_source: 'model',
+      masked_name: 'Dana R.',
+      masked_email: 'd***@example.com',
+      failed_steps: '',
+      result: 'ok',
+    });
+    expect(row.duration_ms).toBeGreaterThanOrEqual(delayMs);
+    expect(row.duration_ms).toBeLessThan(elapsed);
+
+    const { data } = run.event;
+    const words = data.message.match(/\p{L}{4,}/gu) ?? [];
+    expect(words.length).toBeGreaterThan(5);
+    const clear = [data.name, data.email, String(data.phone), '555 0142', 'Reyes', 'NB1'];
+    const serialised = JSON.stringify(row).toLowerCase();
+    for (const value of [...clear, ...words, run.event.id]) {
+      expect(serialised).not.toContain(value.toLowerCase());
+    }
+  });
+
+  it('refers to an event by its normalised id', async () => {
+    const event = inquiry('valid-plumbing');
+    const spelled = { ...event, id: `URN:UUID:${event.id.toUpperCase()}` };
+
+    await triage(spelled);
+
+    expect((await onlyRun(event)).event_ref).toBe(event.id.slice(0, 8));
+  });
+
+  it('says that the classification was a fallback, which is not a failure', async () => {
+    await failing('anthropic', CLAUDE);
+
+    const run = await triage();
+
+    expect(await onlyRun(run.event)).toMatchObject({
+      ...allOk,
+      urgency: 'routine',
+      classification_source: 'fallback',
+      failed_steps: '',
+      result: 'ok',
+    });
+  });
+
+  it.each<[string, string, string, Partial<IntakeRun>]>([
+    ['the operations app', 'ops-app', OPS_APP, { ...allOk, forward_ok: false }],
+    ['the contact', 'hubspot', CONTACTS, { ...allOk, contact_ok: false, deal_ok: null }],
+    ['the deal', 'hubspot', DEALS, { ...allOk, deal_ok: false }],
+    ['the alert', 'slack', SLACK, { ...allOk, slack_ok: false }],
+  ])('has one row naming the failed step for %s', async (_name, service, path, flags) => {
+    await failing(service, path);
+    const step = {
+      [OPS_APP]: 'ops_app',
+      [CONTACTS]: 'hubspot_contact',
+      [DEALS]: 'hubspot_deal',
+      [SLACK]: 'slack',
+    }[path];
+
+    const run = await triage();
+
+    expect(run.failure).toBe(failureOf(step ?? ''));
+    expect(await onlyRun(run.event)).toMatchObject({
+      ...flags,
+      failed_steps: step,
+      result: 'error',
+    });
+  });
+
+  it('lists several failed steps in one row', async () => {
+    await failing('slack', SLACK);
+    await failing('ops-app', OPS_APP);
+
+    const run = await triage();
+
+    expect(await onlyRun(run.event)).toMatchObject({
+      failed_steps: 'slack,ops_app',
+      result: 'error',
+    });
+  });
+
+  it.each<[string, string, string]>([
+    ['two names joined by a comma', 'Reyes,Dana Maria', '[hidden]'],
+    ['two names joined by an underscore', 'Dana_Reyes jr', '[hidden]'],
+    ['two names joined by an invisible character', 'Dana\u200bReyes Q', '[hidden]'],
+    ['two names joined by an invisible letter', 'Dana\u3164Reyes', '[hidden]'],
+    ['an address without its sign', 'dana(at)example.com now', '[hidden]'],
+    ['a NUL character', 'Dana\u0000 Reyes', '[hidden]'],
+    ['a first word of 31 letters', `${'a'.repeat(31)} Reyes`, '[hidden]'],
+    ['an accent', 'Jos\u00e9 Alvarez', 'Jos\u00e9 A.'],
+    ['a combining accent', 'Jose\u0301 Alvarez', 'Jose\u0301 A.'],
+    ['an apostrophe', "O'Neil Brady", "O'Neil B."],
+    ['a hyphen', 'Anne-Marie Dupont', 'Anne-Marie D.'],
+    ['a last word that starts with no letter', 'Dana (work)', 'Dana'],
+  ])('and the alert and the deal show a name with %s alike', async (_name, name, shown) => {
+    const run = await triage(inquiry('valid-plumbing', { name }));
+
+    expect(run.failure).toBeUndefined();
+    expect(fields(run)[0]).toBe(`Name: ${shown}`);
+    expect(dealName(run)).toBe(`Plumbing: ${shown} (inquiry 101)`);
+    expect((await onlyRun(run.event)).masked_name).toBe(shown);
+  });
+
+  describe('when it cannot be written', () => {
+    const withoutTheTable = async (test: () => Promise<void>): Promise<void> => {
+      await renameTable('intake_runs', 'intake_runs_away');
+      try {
+        await test();
+      } finally {
+        await renameTable('intake_runs_away', 'intake_runs');
+      }
+    };
+
+    it('does not stop the calls, and fails the execution', async () => {
+      await withoutTheTable(async () => {
+        const run = await triage();
+
+        expect(run.requests.map((request) => request.path)).toEqual([
+          CLAUDE,
+          CONTACTS,
+          DEALS,
+          SLACK,
+          OPS_APP,
+        ]);
+        expect(run.failure).toBe(failureOf('run_log'));
+      });
+    });
+
+    // The other way to fail: before the query, where the node passes its input on as if it had
+    // worked. The credential is taken away while the pipeline waits for the operations app.
+    it(
+      'fails the execution also when the node cannot start its query',
+      { timeout: SCRIPT_TIMEOUT_MS + 60_000 },
+      async () => {
+        await program({ service: 'ops-app', path: OPS_APP, delayMs: 4000 });
+        const before = Number((await latestExecution(INTAKE_WORKFLOW_ID))?.id ?? 0);
+        const event = inquiry('valid-plumbing');
+        expect((await postInquiry(event, { keepId: true })).status).toBe(202);
+        try {
+          await deleteCredential('fixwellCredAppDb01');
+          const requests = await mockRequests();
+
+          expect(requests.map((request) => request.path)).toEqual([
+            CLAUDE,
+            CONTACTS,
+            DEALS,
+            SLACK,
+            OPS_APP,
+          ]);
+          const latest = await latestExecution(INTAKE_WORKFLOW_ID);
+          expect(Number(latest?.id)).toBeGreaterThan(before);
+          expect(await executionError(latest?.id ?? '')).toBe(failureOf('run_log'));
+        } finally {
+          succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));
+        }
+        expect(await intakeRuns(refOf(event.id))).toEqual([]);
+      },
+    );
+
+    it('is named after the other failed steps', async () => {
+      await failing('slack', SLACK);
+
+      await withoutTheTable(async () => {
+        expect((await triage()).failure).toBe(failureOf('slack, run_log'));
+      });
+    });
   });
 });

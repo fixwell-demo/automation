@@ -4,7 +4,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { inject } from 'vitest';
 
 import { WEBHOOK_TIMEOUT_MS } from '../integration/env.ts';
-import { INTAKE_WORKFLOW_ID, waitForIdle } from './executions.ts';
+import {
+  ERROR_WORKFLOW_ID,
+  failedSince,
+  IDLE_TIMEOUT_MS,
+  INTAKE_WORKFLOW_ID,
+  latestExecution,
+  waitForIdle,
+} from './executions.ts';
 import { signedHeaders, sign } from './signing.ts';
 
 export interface PostOptions {
@@ -24,6 +31,8 @@ export interface Answer {
   status: number;
   json: unknown;
   text: string;
+  /** The Retry-After header of the answer. */
+  retryAfter: string | null;
 }
 
 export interface MockRequest {
@@ -40,7 +49,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 export const inboundSecret = (): string => inject('stack').env['INBOUND_HMAC_SECRET'] ?? '';
 
 /**
- * n8n remembers every accepted id for the life of the stack, so a fixed id from the case table
+ * The stack remembers every accepted id for as long as it runs, so a fixed id from the case table
  * would be answered as a duplicate by the second test that sends it.
  */
 export function withFreshId(event: unknown): unknown {
@@ -83,17 +92,80 @@ export async function postInquiry(body: unknown, options: PostOptions = {}): Pro
   } catch {
     json = undefined;
   }
-  return { status: response.status, json, text };
+  return { status: response.status, json, text, retryAfter: response.headers.get('retry-after') };
 }
 
-// The workflow calls the services after it has answered, so both functions below first wait until
+// The workflow calls the services after it has answered, so the functions below first wait until
 // no execution is left: otherwise a request could be read too early, or arrive after a reset.
+// A failed intake execution is followed by one of the error workflow, which n8n starts some time
+// after it has saved the failure: idle workflows do not say that it has run. So for every intake
+// execution that failed since the mock was last emptied, its alert is waited for.
 
-export async function mockRequests(service?: string): Promise<MockRequest[]> {
-  await waitForIdle(INTAKE_WORKFLOW_ID);
+/** The newest intake execution listed when the mock was last emptied; unset before the first time. */
+let emptiedAt: number | undefined;
+
+async function recorded(service?: string): Promise<MockRequest[]> {
   const query = service === undefined ? '' : `?service=${encodeURIComponent(service)}`;
   const response = await fetch(`${inject('stack').mocksUrl}/__control/requests${query}`);
   return ((await response.json()) as { requests: MockRequest[] }).requests;
+}
+
+const isFailureAlert = ({ service, body }: MockRequest): boolean =>
+  service === 'slack' && (body as { channel?: unknown } | null)?.channel === '#automation-alerts';
+
+async function waitForAlerts(executionIds: string[]): Promise<void> {
+  const deadline = Date.now() + IDLE_TIMEOUT_MS;
+  for (;;) {
+    const sent = (await recorded('slack'))
+      .filter(isFailureAlert)
+      .map(({ body }) => JSON.stringify(body));
+    const missing = executionIds.filter(
+      (id) => !sent.some((alert) => alert.includes(`"Execution: ${id}"`)),
+    );
+    if (missing.length === 0) return;
+    if (Date.now() >= deadline) throw new Error(`no alert for execution ${missing.join(', ')}`);
+    await sleep(100);
+  }
+}
+
+const newestIntake = async (): Promise<number> =>
+  Number((await latestExecution(INTAKE_WORKFLOW_ID))?.id ?? 0);
+
+async function waitForWorkflows(): Promise<void> {
+  await waitForIdle(INTAKE_WORKFLOW_ID);
+  if (emptiedAt !== undefined) {
+    try {
+      await waitForAlerts(await failedSince(INTAKE_WORKFLOW_ID, emptiedAt));
+    } catch (error) {
+      // Reported once: every later wait would otherwise be for the same missing alert.
+      emptiedAt = await newestIntake();
+      throw error;
+    }
+  }
+  await waitForIdle(ERROR_WORKFLOW_ID);
+}
+
+/** The alerts that have arrived by now, without waiting for any. */
+export async function alertsSent(): Promise<MockRequest[]> {
+  return (await recorded('slack')).filter(isFailureAlert);
+}
+
+/** For failed intake executions that are not to be announced: no alert is waited for them. */
+export async function forgetFailedIntakes(): Promise<void> {
+  await waitForIdle(INTAKE_WORKFLOW_ID);
+  emptiedAt = await newestIntake();
+}
+
+/** What the intake workflow sent: the alerts of the error workflow are left out. */
+export async function mockRequests(service?: string): Promise<MockRequest[]> {
+  await waitForWorkflows();
+  return (await recorded(service)).filter((request) => !isFailureAlert(request));
+}
+
+/** The alerts of the error workflow. */
+export async function failureAlerts(): Promise<MockRequest[]> {
+  await waitForWorkflows();
+  return (await recorded('slack')).filter(isFailureAlert);
 }
 
 let listening = false;
@@ -119,9 +191,10 @@ async function waitForInquiryWebhook(): Promise<void> {
 
 export async function resetMock(): Promise<void> {
   await waitForInquiryWebhook();
-  await waitForIdle(INTAKE_WORKFLOW_ID);
+  await waitForWorkflows();
   const response = await fetch(`${inject('stack').mocksUrl}/__control/state`, {
     method: 'DELETE',
   });
   if (response.status !== 204) throw new Error(`mock reset: status ${String(response.status)}`);
+  emptiedAt = await newestIntake();
 }

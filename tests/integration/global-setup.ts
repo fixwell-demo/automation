@@ -40,6 +40,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
   try {
     // The first run pulls the images.
     succeeded(await compose(stack.env, ['up', '-d', '--build', '--wait'], 600_000));
+    succeeded(await runScript(stack.env, 'scripts/migrate.sh'));
     succeeded(await runScript(stack.env, 'scripts/import-credentials.sh'));
     succeeded(await runScript(stack.env, 'scripts/import-workflows.sh'));
     await waitForHealthWebhook(stack.n8nUrl);

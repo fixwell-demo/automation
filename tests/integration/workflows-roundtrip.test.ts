@@ -50,7 +50,15 @@ describe('workflow export and import', () => {
 
       const content = (path?: string): [string, string][] =>
         workflowFiles(path).map(({ fileName, text }) => [fileName, text]);
-      expect(content()).not.toEqual([]);
+      // Listed by name on purpose: a workflow that appears or disappears has to be named here.
+      expect(content().map(([fileName]) => fileName)).toEqual([
+        'error-handler.json',
+        'health.json',
+        'inquiry-intake.json',
+        'mailbox-intake.json',
+        'nightly-report.json',
+        'runs.json',
+      ]);
       expect(content(directory)).toEqual(content());
     },
     EXPORT_TIMEOUT_MS + 10_000,
@@ -81,9 +89,12 @@ describe('workflow export and import', () => {
           .map(({ id }) => id)
           .sort(),
       );
+      // The error workflow has no webhook to ask: the active list says it is published.
+      const active = succeeded(await inN8n('n8n', 'list:workflow', '--active=true', '--onlyId'));
+      for (const { id } of workflowFiles()) expect(active.split('\n')).toContain(id);
       await waitForHealthWebhook(n8nUrl);
     },
-    REPUBLISH_TIMEOUT_MS + 10_000,
+    REPUBLISH_TIMEOUT_MS + CLI_TIMEOUT_MS + 10_000,
   );
 
   // The import script relies on a failed import having a non-zero exit code.

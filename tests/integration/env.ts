@@ -1,6 +1,6 @@
 // The throwaway Compose stack of the integration tests: its environment and how to drive it.
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -11,9 +11,15 @@ export const ROOT = resolve(import.meta.dirname, '../..');
 
 const N8N_PORT = '15678';
 const MOCKS_PORT = '18089';
+const MAIL_SMTP_PORT = '13025';
+const MAIL_API_PORT = '18090';
+const MAIL_IMAP_PORT = '13143';
 
 export const N8N_URL = `http://127.0.0.1:${N8N_PORT}`;
 export const MOCKS_URL = `http://127.0.0.1:${MOCKS_PORT}`;
+export const MAIL_API_URL = `http://127.0.0.1:${MAIL_API_PORT}`;
+/** Login of the mailbox; its address is this at example.com. */
+export const IMAP_USER = 'intake';
 
 // Deadlines of the slow operations. A test running several needs a timeout covering their sum.
 export const SCRIPT_TIMEOUT_MS = 180_000;
@@ -26,8 +32,11 @@ export interface Stack {
   env: Record<string, string>;
   n8nUrl: string;
   mocksUrl: string;
+  mailApiUrl: string;
   ownerEmail: string;
   ownerPassword: string;
+  /** PEM. Verifies what the Google service account of the stack signs. */
+  googlePublicKey: string;
 }
 
 declare module 'vitest' {
@@ -49,6 +58,9 @@ const SECRET_VARIABLES = [
   'ANTHROPIC_API_KEY',
   'HUBSPOT_ACCESS_TOKEN',
   'SLACK_BOT_TOKEN',
+  'APP_DB_PASSWORD',
+  'IMAP_PASSWORD',
+  'GOOGLE_SERVICE_ACCOUNT_KEY_B64',
 ];
 
 /** Masks the secrets of `env`, and any `others`, in text that may end up in the test output. */
@@ -63,12 +75,22 @@ export function redact(text: string, env: NodeJS.ProcessEnv, others: string[] = 
 export async function createStack(): Promise<Stack> {
   const ownerEmail = 'owner@example.com';
   const ownerPassword = secret();
+  const google = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
   return {
     env: {
       COMPOSE_PROJECT_NAME: 'fixwell-automation-test',
       COMPOSE_SUBNET: '10.213.179.0/24',
       N8N_HOST_PORT: N8N_PORT,
       MOCKS_HOST_PORT: MOCKS_PORT,
+      // The second file publishes IMAP, which only the tests read from the host.
+      COMPOSE_FILE: 'compose.yml:tests/integration/compose.test.yml',
+      MAIL_SMTP_HOST_PORT: MAIL_SMTP_PORT,
+      MAIL_API_HOST_PORT: MAIL_API_PORT,
+      MAIL_IMAP_HOST_PORT: MAIL_IMAP_PORT,
       N8N_SECURE_COOKIE: 'false',
       POSTGRES_PASSWORD: secret(),
       DB_POSTGRESDB_PASSWORD: secret(),
@@ -82,11 +104,26 @@ export async function createStack(): Promise<Stack> {
       ANTHROPIC_API_KEY: secret(),
       HUBSPOT_ACCESS_TOKEN: secret(),
       SLACK_BOT_TOKEN: secret(),
+      APP_DB_PASSWORD: secret(),
+      // The local mail server, which is started with this login.
+      IMAP_HOST: 'mail',
+      IMAP_PORT: '3143',
+      IMAP_SECURE: 'false',
+      IMAP_USER,
+      IMAP_PASSWORD: secret(),
+      // An invented service account and sheet: the mock server answers.
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: 'fixwell-reports@example.com',
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: Buffer.from(google.privateKey).toString('base64'),
+      GOOGLE_SHEET_ID: 'invented-sheet_id-for-tests',
+      // The default, whatever the shell that runs the tests has set.
+      GOOGLE_SHEET_RANGE: '',
     },
     n8nUrl: N8N_URL,
     mocksUrl: MOCKS_URL,
+    mailApiUrl: MAIL_API_URL,
     ownerEmail,
     ownerPassword,
+    googlePublicKey: google.publicKey,
   };
 }
 

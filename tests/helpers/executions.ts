@@ -9,6 +9,13 @@ import { inject } from 'vitest';
 import type {} from '../integration/env.ts';
 
 export const INTAKE_WORKFLOW_ID = 'fixwellIntake0001';
+export const ERROR_WORKFLOW_ID = 'fixwellErrors0001';
+export const RUNS_WORKFLOW_ID = 'fixwellRuns000001';
+export const HEALTH_WORKFLOW_ID = 'fixwellHealth0001';
+export const MAILBOX_WORKFLOW_ID = 'fixwellMailbox001';
+export const REPORT_WORKFLOW_ID = 'fixwellReport0001';
+/** The copy of the nightly report that the tests publish for a while, see report.ts. */
+export const REPORT_TEST_WORKFLOW_ID = 'fixwellReportTest1';
 
 const ACTIVE = ['new', 'running', 'waiting'];
 // Longer than a pipeline whose every external call is retried.
@@ -86,6 +93,12 @@ export function activeExecutions(workflowId: string): Promise<Execution[]> {
   return executions(workflowId, ACTIVE);
 }
 
+/** The ids of the failed executions of a workflow that are newer than `id`. */
+export async function failedSince(workflowId: string, id: number): Promise<string[]> {
+  const failed = await executions(workflowId, ['error']);
+  return failed.filter((execution) => Number(execution.id) > id).map((execution) => execution.id);
+}
+
 /** Resolves once no execution of the workflow is queued or running. */
 export async function waitForIdle(workflowId: string): Promise<void> {
   const deadline = Date.now() + IDLE_TIMEOUT_MS;
@@ -109,4 +122,16 @@ export async function executionError(id: string): Promise<string> {
   const message = member(member(member(table[0], 'resultData'), 'error'), 'message');
   if (typeof message !== 'string') throw new Error(`execution ${id} has no error message`);
   return message;
+}
+
+/** Leaves every node that uses the credential to fail before it does anything. */
+export async function deleteCredential(id: string): Promise<void> {
+  const response = await fetch(`${inject('stack').n8nUrl}/rest/credentials/${id}`, {
+    method: 'DELETE',
+    headers: { cookie: await ownerSession() },
+  });
+  await response.body?.cancel();
+  if (response.status !== 200) {
+    throw new Error(`delete of ${id}: status ${String(response.status)}`);
+  }
 }

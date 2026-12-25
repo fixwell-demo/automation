@@ -1,6 +1,8 @@
 # Written by serializeWorkflow (scripts/lib/workflow-files.ts), which has its own format
 /workflows/
 package-lock.json
+# A byte copy of the file the hub project owns
+/contracts/runs.schema.json
 .*/
 !.github/
 *.local.md

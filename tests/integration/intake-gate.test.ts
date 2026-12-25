@@ -1,18 +1,38 @@
 // The front of the intake workflow: signature, contract, duplicates and the answers to them.
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, inject, it } from 'vitest';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 
-import { INTAKE_WORKFLOW_ID, latestExecution, waitForIdle } from '../helpers/executions.ts';
 import {
+  clearEmailEvents,
+  clearFormEvents,
+  insertEmailEvents,
+  insertFormEvents,
+  lockTable,
+  processedCount,
+  processedEvent,
+  renameTable,
+  workflowFailures,
+} from '../helpers/app-db.ts';
+import {
+  deleteCredential,
+  INTAKE_WORKFLOW_ID,
+  latestExecution,
+  waitForIdle,
+} from '../helpers/executions.ts';
+import {
+  failureAlerts,
   inboundSecret,
   mockRequests,
   postInquiry,
   resetMock,
   type Answer,
+  type PostOptions,
 } from '../helpers/intake.ts';
 import { invalidCases, validCases, type InvalidCase } from '../helpers/inquiry-cases.ts';
 import { sign } from '../helpers/signing.ts';
+import { runScript, SCRIPT_TIMEOUT_MS, succeeded } from './env.ts';
 
 interface Event {
   id: string;
@@ -27,6 +47,7 @@ const plumbing = (): Event => ({
 });
 
 const UNAUTHORIZED = '{"error":"invalid_signature"}';
+const UNAVAILABLE = '{"error":"temporarily_unavailable"}';
 
 const accepted = (id: string): object => ({ status: 'accepted', id });
 const duplicate = (id: string): object => ({ status: 'duplicate', id });
@@ -66,7 +87,30 @@ function strings(value: unknown): string[] {
   return typeof value === 'object' && value !== null ? Object.values(value).flatMap(strings) : [];
 }
 
-beforeEach(resetMock);
+// This file and the ones before it send more inquiries than the hourly cap lets through: each
+// test starts at zero.
+beforeEach(async () => {
+  await clearFormEvents();
+  await resetMock();
+});
+
+// Nothing here ends as a failed execution, neither a refused request nor an accepted event, whose
+// pipeline runs against services that answer. "Nothing was sent" above leaves the alerts of the
+// error workflow out, so they are checked here, and the table it writes once for the whole file.
+let failuresBefore: number;
+
+beforeAll(async () => {
+  await resetMock();
+  failuresBefore = (await workflowFailures()).length;
+});
+
+afterEach(async () => {
+  expect(await failureAlerts()).toEqual([]);
+});
+
+afterAll(async () => {
+  expect(await workflowFailures()).toHaveLength(failuresBefore);
+});
 
 describe('an event that follows the contract', () => {
   it.each(validCases())('is accepted: $name', async ({ event }) => {
@@ -117,6 +161,83 @@ describe('an event that breaks the contract', () => {
     expect(answer.json).toMatchObject({ message: 'Failed to parse request body' });
     expect(await mockRequests()).toEqual([]);
   });
+});
+
+// n8n turns each file of a form into a binary property named after the part, with the file name in
+// its metadata, and limits neither name. None of that may reach the task runner.
+describe('a multipart request', () => {
+  const BOUNDARY = 'fixwell-test-boundary';
+  const LONG = 'n'.repeat(256 * 1024);
+  // How long a further execution, row or alert is given to show up where none is expected.
+  const SETTLE_MS = 3_000;
+  const TYPE = `multipart/form-data; boundary=${BOUNDARY}`;
+
+  const form = (field: string, fileName: string, content: string): string =>
+    [
+      `--${BOUNDARY}`,
+      `Content-Disposition: form-data; name="${field}"; filename="${fileName}"`,
+      'Content-Type: application/json',
+      '',
+      content,
+      `--${BOUNDARY}--`,
+      '',
+    ].join('\r\n');
+
+  /** Refused like any unsigned request, quickly, and with nothing stored, recorded or announced. */
+  async function expectRefused(body: string, options: PostOptions): Promise<void> {
+    const latest = (await latestExecution(INTAKE_WORKFLOW_ID))?.id;
+    const rows = await workflowFailures();
+    const started = Date.now();
+
+    const answer = await postInquiry(body, options);
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    await expectUnauthorized(answer);
+    await sleep(SETTLE_MS);
+    await waitForIdle(INTAKE_WORKFLOW_ID);
+    expect((await latestExecution(INTAKE_WORKFLOW_ID))?.id).toBe(latest);
+    expect(await workflowFailures()).toEqual(rows);
+    expect(await failureAlerts()).toEqual([]);
+  }
+
+  it.each([
+    ['a very long field name', TYPE, form(LONG, 'a.txt', 'x')],
+    ['a very long file name', TYPE, form('data', LONG, 'x')],
+    [
+      'its type written in capitals',
+      `Multipart/Form-Data; boundary=${BOUNDARY}`,
+      form('data', 'a.txt', 'x'),
+    ],
+  ])('is refused unsigned with %s', async (_name, contentType, body) => {
+    await expectRefused(body, {
+      headers: { 'Content-Type': contentType },
+      omitHeaders: ['X-Fixwell-Signature'],
+    });
+  });
+
+  it('is refused when its bytes are correctly signed', async () => {
+    const body = form('data', 'event.json', JSON.stringify(plumbing()));
+
+    await expectRefused(body, { headers: { 'Content-Type': TYPE } });
+  });
+
+  // The file called "data" stands where the raw body does, so this signature would verify.
+  it.each([
+    ['as usual', TYPE],
+    ['in capitals', `Multipart/Form-Data; boundary=${BOUNDARY}`],
+  ])(
+    'is refused when the file in it is correctly signed, its type written %s',
+    async (_name, contentType) => {
+      const event = JSON.stringify(plumbing());
+      const timestamp = now();
+
+      await expectRefused(form('data', 'event.json', event), {
+        timestamp,
+        signature: sign(inboundSecret(), timestamp, event),
+        headers: { 'Content-Type': contentType },
+      });
+    },
+  );
 });
 
 describe('the signature', () => {
@@ -279,6 +400,195 @@ describe('a repeated delivery', () => {
 
     const id = randomUUID();
     expectAccepted(await send({ ...event, id }), id);
+  });
+});
+
+describe('simultaneous deliveries', () => {
+  const AT_ONCE = 10;
+
+  const statuses = (answers: Answer[]): number[] => answers.map((answer) => answer.status).sort();
+
+  it('of one event are accepted exactly once', async () => {
+    // Repeated, to give a race more than one chance to show.
+    for (let round = 0; round < 3; round += 1) {
+      await resetMock();
+      const event = plumbing();
+
+      const answers = await Promise.all(
+        Array.from({ length: AT_ONCE }, () => postInquiry(event, { keepId: true })),
+      );
+
+      expect(statuses(answers)).toEqual([...Array<number>(AT_ONCE - 1).fill(200), 202]);
+      for (const answer of answers) {
+        expect(answer.json).toEqual(
+          answer.status === 202 ? accepted(event.id) : duplicate(event.id),
+        );
+      }
+      // Waits until every execution has ended.
+      expect(await mockRequests('anthropic')).toHaveLength(1);
+      expect(await processedEvent(event.id)).toMatchObject({ event_id: event.id });
+    }
+  });
+
+  it('of different events are all accepted', async () => {
+    const events = Array.from({ length: AT_ONCE }, plumbing);
+
+    const answers = await Promise.all(events.map((event) => postInquiry(event, { keepId: true })));
+
+    expect(statuses(answers)).toEqual(Array<number>(AT_ONCE).fill(202));
+    expect(await mockRequests('anthropic')).toHaveLength(AT_ONCE);
+  });
+});
+
+describe('the duplicate check', () => {
+  async function expectUnavailable(event: Event): Promise<void> {
+    const answer = await postInquiry(event, { keepId: true });
+
+    expect(answer.text).toBe(UNAVAILABLE);
+    expect(answer.status).toBe(503);
+    expect(await mockRequests()).toEqual([]);
+  }
+
+  it('answers 503 while its table cannot be used, and accepts the retry', async () => {
+    const event = plumbing();
+    await renameTable('processed_events', 'processed_events_away');
+    try {
+      await expectUnavailable(event);
+    } finally {
+      await renameTable('processed_events_away', 'processed_events');
+    }
+
+    expectAccepted(await postInquiry(event, { keepId: true }), event.id);
+  });
+
+  // An insert that waited for longer than the caller could would commit unseen, and the retry
+  // would be answered as a duplicate.
+  it('gives up on a locked table, and accepts the retry', async () => {
+    const event = plumbing();
+    // Longer than both timeouts of the application role.
+    const release = await lockTable('processed_events', 12);
+    try {
+      const started = Date.now();
+      const answer = await postInquiry(event, { keepId: true });
+      const took = Date.now() - started;
+
+      expect(answer.text).toBe(UNAVAILABLE);
+      expect(answer.status).toBe(503);
+      // The lock timeout is 5 s; the rest is room for a busy machine. Below the statement
+      // timeout (10 s), so it is the former that answered.
+      expect(took).toBeLessThan(9_000);
+      expect(await mockRequests()).toEqual([]);
+    } finally {
+      await release();
+    }
+
+    expectAccepted(await postInquiry(event, { keepId: true }), event.id);
+  });
+
+  // The node fails before its query and then passes its input on: that must not read as
+  // "seen before", or the sender would not try again.
+  it(
+    'answers 503 without its credential, and accepts the retry',
+    { timeout: SCRIPT_TIMEOUT_MS + 60_000 },
+    async () => {
+      const event = plumbing();
+      await deleteCredential('fixwellCredAppDb01');
+      try {
+        await expectUnavailable(event);
+      } finally {
+        succeeded(await runScript(inject('stack').env, 'scripts/import-credentials.sh'));
+      }
+
+      expectAccepted(await postInquiry(event, { keepId: true }), event.id);
+    },
+  );
+
+  it('is not reached by a refused request', async () => {
+    const before = await processedCount();
+    const event = plumbing();
+
+    await expectUnauthorized(await postInquiry(event, { keepId: true, secret: 'not-the-secret' }));
+    details(await postInquiry({ ...event, type: 'something.else' }, { keepId: true }));
+
+    expect(await processedCount()).toBe(before);
+    expect(await processedEvent(event.id)).toBeUndefined();
+  });
+});
+
+describe('the hourly cap', () => {
+  const CAP = 60;
+  const TOO_MANY = '{"error":"too_many_inquiries"}';
+  // How long a further execution, row or alert is given to show up where none is expected.
+  const SETTLE_MS = 3_000;
+
+  const ids = (count: number): string[] => Array.from({ length: count }, () => randomUUID());
+  const send = (event: Event): Promise<Answer> => postInquiry(event, { keepId: true });
+
+  function expectRefused(answer: Answer): void {
+    expect(answer.text).toBe(TOO_MANY);
+    expect(answer.status).toBe(429);
+    expect(answer.retryAfter).toBe('600');
+  }
+
+  // The website inquiries are cleared before each test of this file, above.
+  afterAll(clearEmailEvents);
+
+  it('refuses a new inquiry after 60 in the hour, and keeps and sends nothing', async () => {
+    await insertFormEvents(ids(CAP), 59);
+    await waitForIdle(INTAKE_WORKFLOW_ID);
+    const latest = await latestExecution(INTAKE_WORKFLOW_ID);
+    const failures = await workflowFailures();
+    const count = await processedCount();
+    const event = plumbing();
+
+    expectRefused(await send(event));
+
+    await sleep(SETTLE_MS);
+    expect(await mockRequests()).toEqual([]);
+    expect(await processedCount()).toBe(count);
+    expect(await processedEvent(event.id)).toBeUndefined();
+    expect(await latestExecution(INTAKE_WORKFLOW_ID)).toEqual(latest);
+    expect(await workflowFailures()).toEqual(failures);
+    expect(await failureAlerts()).toEqual([]);
+  });
+
+  it('accepts the 60th and refuses the next, which is accepted once the count is gone', async () => {
+    const seeded = ids(CAP - 1);
+    await insertFormEvents(seeded);
+    const last = plumbing();
+    expectAccepted(await send(last), last.id);
+    const next = plumbing();
+
+    expectRefused(await send(next));
+
+    await clearFormEvents(seeded);
+    expectAccepted(await send(next), next.id);
+  });
+
+  it('does not count what was accepted more than an hour ago', async () => {
+    await insertFormEvents(ids(CAP), 61);
+    const event = plumbing();
+
+    expectAccepted(await send(event), event.id);
+  });
+
+  it('does not count emails', async () => {
+    await insertEmailEvents(CAP);
+    const event = plumbing();
+
+    expectAccepted(await send(event), event.id);
+  });
+
+  it('still answers an event accepted earlier as a duplicate', async () => {
+    const event = plumbing();
+    expectAccepted(await send(event), event.id);
+    await insertFormEvents(ids(CAP - 1));
+    expectRefused(await send(plumbing()));
+
+    const answer = await send(event);
+
+    expect(answer.json).toEqual(duplicate(event.id));
+    expect(answer.status).toBe(200);
   });
 });
 

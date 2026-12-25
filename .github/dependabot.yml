@@ -6,6 +6,13 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    ignore:
+      # The project runs on Node 22 (.nvmrc): the types follow the runtime.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+      # A new major of the compiler is taken by hand, with the fixes it needs.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: docker
     directory: /mocks
@@ -13,6 +20,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    ignore:
+      # Stays on the Node release line of .nvmrc.
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: docker-compose
     directory: /
@@ -20,6 +31,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    ignore:
+      # A new major of Postgres needs an upgrade of the existing data volume: taken by hand.
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
     groups:
       # The n8n and runners images must always be the same version.
       automation-images:
@@ -45,6 +60,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    ignore:
+      # A new major of Postgres needs an upgrade of the existing data volume: taken by hand.
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
     groups:
       automation-images:
         patterns:

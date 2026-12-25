@@ -3,9 +3,9 @@ project: automation
 entries:
   - skill: n8n-self-hosted
     title: Self-hosted n8n with workflows as code and an automated import
-    status: planned
-    url:
-    try:
+    status: live
+    url: https://flows.fixwelldemo.com/webhook/health
+    try: Open the address to get the answer of a health workflow that the deploy imported and published from this repository. The run log at https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage lists the latest inquiry runs with masked values.
     source: compose.yml
     tests: tests/integration/
     runs:
@@ -16,7 +16,7 @@ entries:
     try:
     source: workflows/inquiry-intake.json
     tests: tests/integration/intake-pipeline.test.ts
-    runs:
+    runs: https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage
   - skill: hubspot-crm-integration
     title: HubSpot contacts and deals created from inquiries
     status: planned
@@ -24,7 +24,7 @@ entries:
     try:
     source: workflows/inquiry-intake.json
     tests: tests/integration/intake-pipeline.test.ts
-    runs:
+    runs: https://flows.fixwelldemo.com/webhook/runs?skill=hubspot-crm-integration
   - skill: slack-integration
     title: Slack alerts with action buttons
     status: planned
@@ -32,7 +32,7 @@ entries:
     try:
     source: workflows/inquiry-intake.json
     tests: tests/integration/intake-pipeline.test.ts
-    runs:
+    runs: https://flows.fixwelldemo.com/webhook/runs?skill=slack-integration
   - skill: google-workspace-apis
     title: Google Sheets and Gmail steps
     status: planned
@@ -40,7 +40,7 @@ entries:
     try:
     source: workflows/nightly-report.json
     tests: tests/integration/nightly-report.test.ts
-    runs:
+    runs: https://flows.fixwelldemo.com/webhook/runs?skill=google-workspace-apis
   - skill: inbound-email-imap
     title: Inbound email processed over IMAP
     status: planned
@@ -48,7 +48,7 @@ entries:
     try:
     source: workflows/mailbox-intake.json
     tests: tests/integration/mailbox-intake.test.ts
-    runs:
+    runs: https://flows.fixwelldemo.com/webhook/runs?skill=inbound-email-imap
   - skill: email-deliverability
     title: Sending domain with SPF, DKIM and DMARC
     status: planned
@@ -64,4 +64,4 @@ entries:
     try:
     source: workflows/error-handler.json
     tests: tests/integration/error-handler.test.ts
-    runs:
+    runs: https://flows.fixwelldemo.com/webhook/runs?skill=workflow-error-handling

@@ -20,23 +20,24 @@ each part.
 
 ## Demonstrated features
 
-| Feature                                                        | Status                                                                                           |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Self-hosted n8n with workflows as code and an automated import | built, runs locally                                                                              |
-| Inquiry intake with masking and AI classification in n8n       | built, runs locally against mocks                                                                |
-| HubSpot contacts and deals created from inquiries              | built, runs locally against mocks                                                                |
-| Slack alerts with action buttons                               | alert with buttons built, runs locally against mocks; handling the Acknowledge action is planned |
-| Google Sheets and Gmail steps                                  | nightly Sheets report built, runs locally against mocks; Gmail steps planned                     |
-| Inbound email processed over IMAP                              | built, runs locally against a local mail server and mocks                                        |
-| Sending domain with SPF, DKIM and DMARC                        | record check built and tested; no mail provider or records for the demo domain yet               |
-| Error workflow, retries and a tested failure path              | built, runs locally against mocks                                                                |
-| Public run log with masked values                              | built, runs locally                                                                              |
-| Application database with migrations and a reset to demo data  | built, runs locally                                                                              |
+| Feature                                                        | Status                                                                                                                        |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Self-hosted n8n with workflows as code and an automated import | live at flows.fixwelldemo.com                                                                                                 |
+| Inquiry intake with masking and AI classification in n8n       | deployed; one signed test inquiry was accepted and classified by the Claude API                                               |
+| HubSpot contacts and deals created from inquiries              | deployed; one test inquiry upserted a contact and created a deal in HubSpot                                                   |
+| Slack alerts with action buttons                               | alert with buttons deployed, one posted to Slack; handling the Acknowledge action is planned                                  |
+| Google Sheets and Gmail steps                                  | nightly Sheets report deployed, first nightly run not seen yet; key and sheet access checked outside n8n; Gmail steps planned |
+| Inbound email processed over IMAP                              | built, tested locally against a local mail server and mocks; no mailbox in the deployment                                     |
+| Sending domain with SPF, DKIM and DMARC                        | record check built and tested; no mail provider or records for the demo domain yet                                            |
+| Error workflow, retries and a tested failure path              | deployed; tested locally against mocks                                                                                        |
+| Public run log with masked values                              | live at flows.fixwelldemo.com                                                                                                 |
+| Application database with migrations and a reset to demo data  | deployed, holds the run log; reset tested locally                                                                             |
 
 Deployment to `flows.fixwelldemo.com` is automated from `main`
 ([docs/deployment.md](docs/deployment.md)). `showcase.yml` lists each feature and marks it
 `live` once it has been checked there, with its address, how to try it, and where its source
-and tests are.
+and tests are. The website form does not post to the deployment yet, so a visitor cannot submit an
+inquiry there.
 
 ## Inquiry intake
 
@@ -56,7 +57,7 @@ The deployment has none.
 
 A scheduled workflow appends the day's figures, counts and an average duration, to a Google Sheet as
 a service account. It is optional and runs only with its variables set. Locally the mock server
-answers for Google; no Google account exists for the demo.
+answers for Google. The deployment is set to call Google; its first nightly run has not been seen yet.
 [The row, authentication, failures and limits](docs/nightly-report.md).
 
 ## Run log and errors

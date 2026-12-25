@@ -1,0 +1,2 @@
+# The migration checksum covers the checked-out bytes: a CRLF checkout would be refused as changed.
+db/migrations/*.sql text eol=lf

@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fixwelldemo.com/contracts/inquiry.triaged.json",
+  "title": "inquiry.triaged",
+  "description": "Sent by automation after an inquiry has been classified and synced to the CRM. Owner: automation. Consumer: ops-app. Delivery: HTTP POST, `Content-Type: application/json`, body is this document as UTF-8 JSON, to `POST /api/webhooks/automation` on ops-app (a proposal for ops-app to confirm). Headers: `X-Fixwell-Event: inquiry.triaged`; `X-Fixwell-Delivery: <uuid, new for each delivery, reused by that delivery's automatic retries>`; `X-Fixwell-Timestamp: <unix seconds, UTC>`; `X-Fixwell-Signature: sha256=<lowercase hex HMAC-SHA256 of the string \"<timestamp>.<raw request body>\" with the shared secret of the automation→ops-app pair>`. The receiver recomputes the signature over the raw bytes with a constant-time comparison, rejects a timestamp more than 300 seconds from its own clock, and treats `id` as an idempotency key. `X-Fixwell-Delivery` identifies one delivery: on failure the HTTP layer of automation re-sends the same request, up to 3 attempts in total, with the same delivery id and timestamp, so the consumer must not treat a repeated delivery id as an error. The consumer answers 2xx for an `id` it has already processed. A 2xx answer means accepted; if the third attempt is not answered with 2xx, automation records a failed run and does not retry further. All data is fictional. Draft written 2026-12-24.",
+  "type": "object",
+  "required": ["id", "type", "version", "occurred_at", "source", "data"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Event id, unique per event, stable across retries.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "type": {
+      "const": "inquiry.triaged"
+    },
+    "version": {
+      "description": "Schema version of `data`. Additive changes keep the number; a breaking change increments it.",
+      "const": 1
+    },
+    "occurred_at": {
+      "description": "When the inquiry was triaged, ISO 8601 in UTC.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "const": "automation"
+    },
+    "data": {
+      "type": "object",
+      "required": ["inquiry_event_id", "inquiry", "classification", "crm"],
+      "additionalProperties": false,
+      "properties": {
+        "inquiry_event_id": {
+          "description": "Id of the originating inquiry.created event.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "inquiry": {
+          "type": "object",
+          "required": ["inquiry_id", "name", "email", "service", "message", "consent"],
+          "additionalProperties": false,
+          "properties": {
+            "inquiry_id": {
+              "description": "The website's own id of the stored inquiry.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "email": {
+              "type": "string",
+              "format": "email",
+              "maxLength": 254
+            },
+            "phone": {
+              "description": "As typed, trimmed. Optional on the form.",
+              "type": ["string", "null"],
+              "maxLength": 40
+            },
+            "service": {
+              "enum": ["plumbing", "electrical", "cleaning", "appliance-repair", "other"]
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "preferred_date": {
+              "description": "Day the visitor would like the visit, if given.",
+              "type": ["string", "null"],
+              "format": "date"
+            },
+            "postcode": {
+              "type": ["string", "null"],
+              "maxLength": 16
+            },
+            "consent": {
+              "description": "The visitor ticked the consent box. The website never sends an inquiry without it.",
+              "const": true
+            },
+            "page_url": {
+              "description": "The page the form was on.",
+              "type": ["string", "null"],
+              "format": "uri",
+              "maxLength": 300
+            }
+          }
+        },
+        "classification": {
+          "type": "object",
+          "required": ["service_type", "urgency", "summary", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "service_type": {
+              "type": "string",
+              "enum": ["plumbing", "electrical", "cleaning", "appliance-repair", "other"]
+            },
+            "urgency": {
+              "type": "string",
+              "enum": ["emergency", "soon", "routine"]
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "source": {
+              "description": "`fallback` when the model gave no usable answer.",
+              "type": "string",
+              "enum": ["model", "fallback"]
+            }
+          }
+        },
+        "crm": {
+          "description": "CRM record ids, null when the record could not be written.",
+          "type": "object",
+          "required": ["contact_id", "deal_id"],
+          "additionalProperties": false,
+          "properties": {
+            "contact_id": {
+              "type": ["string", "null"]
+            },
+            "deal_id": {
+              "type": ["string", "null"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

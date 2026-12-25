@@ -14,54 +14,54 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/inquiry-intake.json
+    tests: tests/integration/intake-pipeline.test.ts
     runs:
   - skill: hubspot-crm-integration
     title: HubSpot contacts and deals created from inquiries
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/inquiry-intake.json
+    tests: tests/integration/intake-pipeline.test.ts
     runs:
   - skill: slack-integration
     title: Slack alerts with action buttons
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/inquiry-intake.json
+    tests: tests/integration/intake-pipeline.test.ts
     runs:
   - skill: google-workspace-apis
     title: Google Sheets and Gmail steps
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/nightly-report.json
+    tests: tests/integration/nightly-report.test.ts
     runs:
   - skill: inbound-email-imap
     title: Inbound email processed over IMAP
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/mailbox-intake.json
+    tests: tests/integration/mailbox-intake.test.ts
     runs:
   - skill: email-deliverability
     title: Sending domain with SPF, DKIM and DMARC
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: scripts/check-mail-dns.ts
+    tests: tests/unit/mail-dns.test.ts
     runs:
   - skill: workflow-error-handling
     title: Error workflow, retries and a tested failure path
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: workflows/error-handler.json
+    tests: tests/integration/error-handler.test.ts
     runs:

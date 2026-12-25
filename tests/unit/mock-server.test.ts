@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createMockApp } from '../../mocks/src/app.ts';
+import { defaultRules } from '../../mocks/src/defaults.ts';
 
 interface RecordedRequest {
   id: string;
@@ -28,6 +29,27 @@ async function close(server: Server): Promise<void> {
   server.close();
   await once(server, 'close');
 }
+
+describe('the bound on recorded requests', () => {
+  it('keeps the newest requests and drops the oldest first', async () => {
+    const server = createMockApp({ maxRequests: 2 });
+    const base = await listen(server);
+    try {
+      for (const path of ['one', 'two', 'three']) await fetch(`${base}/slack/${path}`);
+
+      const res = await fetch(`${base}/__control/requests`);
+      const { requests } = (await res.json()) as { requests: RecordedRequest[] };
+
+      expect(requests.map((request) => request.path)).toEqual(['/two', '/three']);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])('refuses %s as a bound', (maxRequests) => {
+    expect(() => createMockApp({ maxRequests })).toThrow('maxRequests');
+  });
+});
 
 describe('mock server', () => {
   let server: Server;
@@ -166,6 +188,19 @@ describe('mock server', () => {
     expect((await fetch(`${base}/slack/a`, { method: 'POST' })).status).toBe(500);
   });
 
+  it('matches a rule with bodyContains only on a body that holds the text', async () => {
+    await addRule({ service: 'slack', bodyContains: 'quill@example.com', status: 503 });
+
+    const post = async (body: string): Promise<number> => {
+      const response = await fetch(`${base}/slack/x`, { method: 'POST', body });
+      await response.body?.cancel();
+      return response.status;
+    };
+
+    expect(await post('{"email":"dana@example.com"}')).toBe(200);
+    expect(await post('{"email":"quill@example.com"}')).toBe(503);
+  });
+
   it('lets the newest matching rule win', async () => {
     await addRule({ service: 'slack', status: 500 });
     await addRule({ service: 'slack', status: 429 });
@@ -292,5 +327,158 @@ describe('mock server', () => {
 
     expect(res.status).toBe(413);
     expect(await recorded()).toEqual([]);
+  });
+});
+
+const APPENDED = {
+  spreadsheetId: 'mock-spreadsheet-id',
+  tableRange: 'Daily!A1:K1',
+  updates: {
+    spreadsheetId: 'mock-spreadsheet-id',
+    updatedRange: 'Daily!A2:K2',
+    updatedRows: 1,
+    updatedColumns: 11,
+    updatedCells: 11,
+  },
+};
+
+const DEFAULT_ANSWERS = [
+  [
+    '/anthropic/v1/messages',
+    200,
+    {
+      id: 'msg_mock',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-haiku-5-5',
+      content: [
+        {
+          type: 'text',
+          text: '{"service_type":"plumbing","urgency":"soon","summary":"Demo classification from the mock"}',
+        },
+      ],
+      stop_reason: 'end_turn',
+      stop_sequence: null,
+      usage: { input_tokens: 0, output_tokens: 0 },
+    },
+  ],
+  [
+    '/hubspot/crm/v3/objects/contacts/batch/upsert',
+    200,
+    { status: 'COMPLETE', results: [{ id: '9001', properties: {}, new: true }] },
+  ],
+  ['/hubspot/crm/v3/objects/deals', 201, { id: '7001', properties: {} }],
+  [
+    '/slack/api/chat.postMessage',
+    200,
+    { ok: true, channel: 'C0000000001', ts: '1766570000.000100' },
+  ],
+  ['/ops-app/api/webhooks/automation', 202, { status: 'accepted' }],
+  [
+    '/google-oauth/token',
+    200,
+    {
+      access_token: 'mock-access-token',
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: 'https://www.googleapis.com/auth/spreadsheets',
+    },
+  ],
+  // Any spreadsheet id and any range.
+  ['/google-sheets/v4/spreadsheets/one-id/values/Daily%21A%3AK:append', 200, APPENDED],
+  [
+    '/google-sheets/v4/spreadsheets/other_ID/values/%27My%20Sheet%27%21A%3AK:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+    200,
+    APPENDED,
+  ],
+] as const;
+
+describe('mock server default rules', () => {
+  let server: Server;
+  let base: string;
+
+  const post = (path: string): Promise<Response> => fetch(`${base}${path}`, { method: 'POST' });
+
+  const addRule = async (rule: unknown): Promise<void> => {
+    const res = await fetch(`${base}/__control/rules`, {
+      method: 'POST',
+      body: JSON.stringify(rule),
+    });
+    expect(res.status).toBe(201);
+  };
+
+  const reset = async (): Promise<void> => {
+    const res = await fetch(`${base}/__control/state`, { method: 'DELETE' });
+    expect(res.status).toBe(204);
+  };
+
+  beforeAll(async () => {
+    server = createMockApp({ defaultRules });
+    base = await listen(server);
+  });
+
+  afterAll(async () => {
+    await close(server);
+  });
+
+  beforeEach(reset);
+
+  it.each(DEFAULT_ANSWERS)('answers POST %s like the real service', async (path, status, body) => {
+    // Twice: a default is never consumed.
+    for (let i = 0; i < 2; i += 1) {
+      const res = await post(path);
+
+      expect(res.status).toBe(status);
+      expect(await res.json()).toEqual(body);
+    }
+  });
+
+  it('records a request answered by a default', async () => {
+    await post('/slack/api/chat.postMessage');
+
+    const res = await fetch(`${base}/__control/requests?service=slack`);
+
+    expect(await res.json()).toMatchObject({ requests: [{ path: '/api/chat.postMessage' }] });
+  });
+
+  it('lets a programmed rule win, even a catch-all one', async () => {
+    await addRule({ service: 'hubspot', status: 500 });
+
+    expect((await post('/hubspot/crm/v3/objects/deals')).status).toBe(500);
+  });
+
+  it('falls back to the default once a times-limited rule is used up', async () => {
+    await addRule({ service: 'ops-app', status: 503, times: 1 });
+
+    expect((await post('/ops-app/api/webhooks/automation')).status).toBe(503);
+    expect((await post('/ops-app/api/webhooks/automation')).status).toBe(202);
+  });
+
+  it('keeps the defaults through a reset, which drops the programmed rules', async () => {
+    await addRule({ service: 'hubspot', status: 500 });
+
+    await reset();
+
+    expect((await post('/hubspot/crm/v3/objects/deals')).status).toBe(201);
+  });
+
+  it('keeps the generic answer for any other request', async () => {
+    for (const res of [
+      await fetch(`${base}/slack/api/chat.postMessage`),
+      await post('/hubspot/crm/v3/objects/contacts'),
+    ]) {
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+    }
+  });
+
+  it('refuses a default with times', () => {
+    expect(() => createMockApp({ defaultRules: [{ service: 'slack', times: 1 }] })).toThrow(
+      'times',
+    );
+  });
+
+  it('refuses an invalid default', () => {
+    expect(() => createMockApp({ defaultRules: [{ service: 'Slack' }] })).toThrow('service');
   });
 });

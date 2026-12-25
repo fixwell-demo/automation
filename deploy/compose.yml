@@ -1,0 +1,345 @@
+# Production, as project `automation` on the Fixwell server. The rules it has to follow and how
+# it is installed: docs/deployment.md. n8n is configured as in ../compose.yml.
+
+x-service: &service
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+
+services:
+  automation:
+    <<: *service
+    image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+      egress:
+        condition: service_healthy
+    networks: [edge, internal]
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${DB_POSTGRESDB_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+
+      N8N_INSTANCE_OWNER_MANAGED_BY_ENV: 'true'
+      N8N_INSTANCE_OWNER_EMAIL: ${N8N_INSTANCE_OWNER_EMAIL}
+      N8N_INSTANCE_OWNER_FIRST_NAME: Demo
+      N8N_INSTANCE_OWNER_LAST_NAME: Owner
+      N8N_INSTANCE_OWNER_PASSWORD_HASH: ${N8N_INSTANCE_OWNER_PASSWORD_HASH}
+
+      # Secrets of the called services, turned into n8n credentials at every start by
+      # start.sh. Workflows cannot read them: n8n blocks $env access.
+      INBOUND_HMAC_SECRET: ${INBOUND_HMAC_SECRET}
+      OPS_APP_HMAC_SECRET: ${OPS_APP_HMAC_SECRET}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+      # The application database: for the migrations of start.sh and the n8n credential.
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+
+      # The mailbox of the intake, turned into a credential like the secrets above. All of host,
+      # user and password, or none: without them no mailbox credential is made.
+      IMAP_HOST: ${IMAP_HOST:-}
+      IMAP_PORT: ${IMAP_PORT:-}
+      IMAP_SECURE: ${IMAP_SECURE:-}
+      IMAP_USER: ${IMAP_USER:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+
+      # The Google sheet of the nightly report: the service account's address and base64-encoded
+      # key, and the sheet id, all three or none. The range has a default.
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: ${GOOGLE_SERVICE_ACCOUNT_EMAIL:-}
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: ${GOOGLE_SERVICE_ACCOUNT_KEY_B64:-}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      GOOGLE_SHEET_RANGE: ${GOOGLE_SHEET_RANGE:-}
+
+      # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
+      # default, set here so that it cannot change unnoticed.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'
+
+      # Workflows may not call private addresses, except the one host all outbound calls go to.
+      N8N_SSRF_PROTECTION_ENABLED: 'true'
+      N8N_SSRF_ALLOWED_HOSTNAMES: egress
+
+      N8N_RUNNERS_MODE: external
+      N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+      # Seconds (default 60) before a Code node is cancelled, so that a stuck one cannot hold an
+      # execution slot for long. Set on the runners too.
+      N8N_RUNNERS_TASK_TIMEOUT: '20'
+      # Seconds (default 60) a Code node waits for a runner before it fails.
+      N8N_RUNNERS_TASK_REQUEST_TIMEOUT: '20'
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+
+      # The bare path /webhook/ matches no webhook and would fall through to the editor page,
+      # which the router below would then publish. This exempts /webhook... from that fallback.
+      N8N_ADDITIONAL_NON_UI_ROUTES: webhook
+
+      # Turns off API keys and the documentation page. The /api/v1 routes stay registered,
+      # which is why only /webhook/ is routed below.
+      N8N_PUBLIC_API_DISABLED: 'true'
+      N8N_PUBLIC_API_SWAGGERUI_DISABLED: 'true'
+      N8N_DIAGNOSTICS_ENABLED: 'false'
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
+      N8N_TEMPLATES_ENABLED: 'false'
+      N8N_PERSONALIZATION_ENABLED: 'false'
+      N8N_HIRING_BANNER_ENABLED: 'false'
+      N8N_COMMUNITY_PACKAGES_ENABLED: 'false'
+      # Cloudflare, then Traefik.
+      N8N_PROXY_HOPS: '2'
+      N8N_WEBHOOK_URL: https://flows.fixwelldemo.com/
+      N8N_EDITOR_BASE_URL: https://flows.fixwelldemo.com/
+      GENERIC_TIMEZONE: Europe/Bucharest
+      # MiB (default 16). Applies to webhook bodies, except multipart/form-data. An inquiry is a
+      # few KiB.
+      N8N_PAYLOAD_SIZE_MAX: '1'
+      # MiB (default 200). The files of a multipart/form-data body; n8n has no setting for its
+      # other fields.
+      N8N_FORMDATA_FILE_SIZE_MAX: '1'
+
+      EXECUTIONS_TIMEOUT: '120'
+      # Caps what a workflow's own settings can raise the timeout to.
+      EXECUTIONS_TIMEOUT_MAX: '300'
+      # Default for workflows that do not say: successful runs would fill the history below and push
+      # the failed ones out.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+      EXECUTIONS_DATA_MAX_AGE: '168'
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: '2000'
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: '5'
+    read_only: true
+    tmpfs:
+      # A cap (a twelfth of mem_limit, which these pages count towards) on what uploads can occupy
+      # at any moment. A full mount fails the upload, not the service.
+      - /tmp:size=64m
+      # n8n writes the editor's static files here at every start.
+      - /home/node/.cache:uid=1000,gid=1000
+    volumes:
+      - n8n-data:/home/node/.n8n
+    mem_limit: 768m
+    # n8n gives running executions 30 s to finish (N8N_GRACEFUL_SHUTDOWN_TIMEOUT); Docker's
+    # default would kill it after 10.
+    stop_grace_period: 35s
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:5678/healthz/readiness || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      # The workflows are imported and published before the server starts listening.
+      start_period: 120s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=edge
+      # Only paths under /webhook/ are routed: not the editor, /rest, /api, /webhook-test or /form.
+      # N8N_ADDITIONAL_NON_UI_ROUTES above keeps the bare /webhook/ from serving the editor page.
+      - traefik.http.routers.automation.rule=Host(`flows.fixwelldemo.com`) && PathPrefix(`/webhook/`)
+      - traefik.http.routers.automation.entrypoints=websecure
+      - traefik.http.routers.automation.tls=true
+      - traefik.http.routers.automation.middlewares=automation-webhooks
+      - traefik.http.services.automation.loadbalancer.server.port=5678
+      - traefik.http.middlewares.automation-webhooks.ratelimit.average=5
+      - traefik.http.middlewares.automation-webhooks.ratelimit.burst=20
+      # Per visitor: the last X-Forwarded-For entry, not the address of the Cloudflare edge.
+      - traefik.http.middlewares.automation-webhooks.ratelimit.sourcecriterion.ipstrategy.depth=1
+      # The run log is public and every call runs a workflow, so a tighter limit keeps it from
+      # occupying the five execution slots. The longer rule wins over the router above. A prefix,
+      # because n8n also serves the path with a trailing slash, and the policy allows no priority.
+      - traefik.http.routers.automation-runs.rule=Host(`flows.fixwelldemo.com`) && PathPrefix(`/webhook/runs`)
+      - traefik.http.routers.automation-runs.entrypoints=websecure
+      - traefik.http.routers.automation-runs.tls=true
+      - traefik.http.routers.automation-runs.service=automation
+      - traefik.http.routers.automation-runs.middlewares=automation-runs
+      - traefik.http.middlewares.automation-runs.ratelimit.average=2
+      - traefik.http.middlewares.automation-runs.ratelimit.burst=10
+      - traefik.http.middlewares.automation-runs.ratelimit.sourcecriterion.ipstrategy.depth=1
+
+  # Every outbound HTTP call of the workflows goes to `egress`, a forwarding proxy with a fixed list
+  # of allowed calls. The services named in EGRESS_LIVE (comma-separated) go to their real host; all
+  # others go to `mock`, which stands in for them with fixed answers and passes nothing on. Neither is
+  # ever on `edge`: a service called `egress` there would answer other projects too.
+  # The mailbox (IMAP), when configured, is reached by n8n directly. `internal` is not an
+  # internal-only network: through it `egress` reaches the real hosts.
+  egress:
+    <<: *service
+    image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
+    user: node
+    depends_on:
+      mock:
+        condition: service_healthy
+    networks: [internal, standin]
+    entrypoint: ['node', '/fixwell/egress/server.ts']
+    environment:
+      EGRESS_LIVE: ${EGRESS_LIVE:-}
+      EGRESS_STANDIN_URL: http://mock:8080
+    mem_limit: 128m
+    read_only: true
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/healthz || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
+  # Only `egress` can reach it: its control API has no authentication, and it keeps the headers of
+  # what it receives, tokens included.
+  mock:
+    <<: *service
+    image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
+    user: node
+    networks: [standin]
+    entrypoint: ['node', '/fixwell/mock/server.ts']
+    environment:
+      # It keeps what it receives in memory.
+      MOCK_MAX_REQUESTS: '200'
+    mem_limit: 128m
+    read_only: true
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/__control/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
+  postgres:
+    <<: *service
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: postgres
+    networks: [internal]
+    environment:
+      # Applied when the volume is first created.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql
+      - /tmp
+    healthcheck:
+      # A real query as each role, so healthy also means that db-init has done its work.
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -h 127.0.0.1 -U n8n -d n8n &&
+          psql -h 127.0.0.1 -U n8n -d n8n -Atc 'select 1' &&
+          psql -h 127.0.0.1 -U fixwell_app -d fixwell -Atc 'select 1'
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 60s
+
+  # Runs at every `up` and exits. The server allows no bind mounts, so the script is inline.
+  # It does not wait for a healthy postgres, which needs the roles this creates.
+  db-init:
+    <<: *service
+    restart: 'no'
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: postgres
+    networks: [internal]
+    depends_on:
+      postgres:
+        condition: service_started
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      N8N_DB_PASSWORD: ${DB_POSTGRESDB_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    mem_limit: 128m
+    read_only: true
+    tmpfs:
+      - /tmp
+    entrypoint: ['sh', '-euc']
+    command:
+      - |
+        if [ -z "$${N8N_DB_PASSWORD:-}" ]; then
+          echo 'DB_POSTGRESDB_PASSWORD is empty' >&2
+          exit 78
+        fi
+        if [ -z "$${APP_DB_PASSWORD:-}" ]; then
+          echo 'APP_DB_PASSWORD is empty' >&2
+          exit 78
+        fi
+        # Over TCP: the temporary server of a first start listens on the socket only.
+        attempts=0
+        until pg_isready -q -h postgres -U postgres; do
+          attempts=$$((attempts + 1))
+          if [ "$$attempts" -ge 90 ]; then
+            echo 'postgres did not accept connections' >&2
+            exit 1
+          fi
+          sleep 1
+        done
+        # psql reads the passwords from the environment, which keeps them off the command line.
+        # The first SET keeps a failing statement, password included, out of the server log.
+        psql -q -v ON_ERROR_STOP=1 -h postgres -U postgres -d postgres <<'SQL'
+        SET log_min_error_statement = panic;
+        \getenv n8n_password N8N_DB_PASSWORD
+        SELECT 'CREATE ROLE n8n' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'n8n') \gexec
+        ALTER ROLE n8n LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'n8n_password';
+        SELECT 'CREATE DATABASE n8n OWNER n8n'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'n8n') \gexec
+
+        -- The role and database of the application, apart from n8n's.
+        \getenv app_password APP_DB_PASSWORD
+        SELECT 'CREATE ROLE fixwell_app'
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fixwell_app') \gexec
+        ALTER ROLE fixwell_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'app_password';
+        SELECT 'CREATE DATABASE fixwell OWNER fixwell_app'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fixwell') \gexec
+
+        -- Each role is refused the other's database; by default every role may connect to any.
+        REVOKE CONNECT ON DATABASE n8n FROM PUBLIC;
+        GRANT CONNECT ON DATABASE n8n TO n8n;
+        REVOKE CONNECT ON DATABASE fixwell FROM PUBLIC;
+        GRANT CONNECT ON DATABASE fixwell TO fixwell_app;
+        SQL
+
+  # Puts the demo data of the application database back, then exits. Not started by `up`:
+  #   docker compose run --rm -T reset
+  reset:
+    <<: *service
+    profiles: [reset]
+    restart: 'no'
+    image: ghcr.io/fixwell-demo/automation:${IMAGE_TAG:?}
+    user: node
+    networks: [internal]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ['node', '/fixwell/reset.cjs']
+    environment:
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    mem_limit: 128m
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  runners:
+    <<: *service
+    # The version must equal the n8n one.
+    image: n8nio/runners:3.7.6@sha256:1f05131bfb134baeb44e393528e178e5d3e85457fa1b47312c089198035f0c44
+    networks: [internal]
+    depends_on:
+      automation:
+        condition: service_healthy
+    environment:
+      N8N_RUNNERS_TASK_BROKER_URI: http://automation:5679
+      N8N_RUNNERS_TASK_TIMEOUT: '20'
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+    mem_limit: 384m
+    read_only: true
+    tmpfs:
+      - /tmp
+
+networks:
+  edge:
+    external: true
+  internal:
+  # Between the proxy and the mock only, with no way out.
+  standin:
+    internal: true
+
+volumes:
+  postgres-data:
+  n8n-data:

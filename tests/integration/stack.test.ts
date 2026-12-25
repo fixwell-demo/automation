@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 
+import { ownerLogin } from '../helpers/executions.ts';
 import { compose, succeeded } from './env.ts';
 
-const { env, n8nUrl, mocksUrl, ownerEmail, ownerPassword } = inject('stack');
+const { env, n8nUrl, mocksUrl, ownerPassword } = inject('stack');
 
-const SERVICES = ['mocks', 'n8n', 'postgres', 'runners'];
+const SERVICES = ['mail', 'mocks', 'n8n', 'postgres', 'runners'];
 // Below the test timeout, so that a hanging command is named in the failure.
 const QUICK_TIMEOUT_MS = 30_000;
 
@@ -31,15 +32,8 @@ async function publishedPorts(): Promise<{ service: string; host: string; port: 
   );
 }
 
-const login = (password: string): Promise<Response> =>
-  fetch(`${n8nUrl}/rest/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ emailOrLdapLoginId: ownerEmail, password }),
-  });
-
 async function ownerCookie(): Promise<string> {
-  const response = await login(ownerPassword);
+  const response = await ownerLogin();
   expect(response.status).toBe(200);
   return response.headers
     .getSetCookie()
@@ -47,7 +41,8 @@ async function ownerCookie(): Promise<string> {
     .join('; ');
 }
 
-describe('n8n', () => {
+// Longer than the wait of a login that n8n refuses for coming too soon after others.
+describe('n8n', { timeout: 90_000 }, () => {
   it('is healthy', async () => {
     expect((await fetch(`${n8nUrl}/healthz`)).status).toBe(200);
   });
@@ -86,14 +81,23 @@ describe('n8n', () => {
   });
 
   it('logs the owner in with the configured password', async () => {
-    expect((await login(ownerPassword)).status).toBe(200);
+    expect((await ownerLogin()).status).toBe(200);
   });
 
   it('rejects a wrong owner password', async () => {
-    expect((await login(`${ownerPassword}x`)).status).toBe(401);
+    expect((await ownerLogin(`${ownerPassword}x`)).status).toBe(401);
   });
 
   // Needs the import, the publish and the Code node running on the external runner.
+  it('does not serve the editor page on the bare webhook path', async () => {
+    const response = await fetch(`${n8nUrl}/webhook/`, { redirect: 'manual' });
+    expect(response.status).toBe(404);
+    // n8n's own 404 here is a small HTML error page, so the content type says nothing.
+    const body = await response.text();
+    expect(body).not.toContain('__n8nSettings');
+    expect(body).not.toContain('n8n.io - Workflow Automation');
+  });
+
   it('answers the health webhook', async () => {
     const response = await fetch(`${n8nUrl}/webhook/health`);
 
@@ -162,7 +166,8 @@ describe('containers', () => {
 
     expect(new Set(ports.map((p) => p.host))).toEqual(new Set(['127.0.0.1']));
     expect(new Set(ports.map((p) => `${p.service}:${String(p.port)}`))).toEqual(
-      new Set(['n8n:15678', 'mocks:18089']),
+      // The last one, IMAP, is published by tests/integration/compose.test.yml only.
+      new Set(['n8n:15678', 'mocks:18089', 'mail:13025', 'mail:18090', 'mail:13143']),
     );
   });
 });

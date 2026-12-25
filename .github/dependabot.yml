@@ -26,6 +26,30 @@ updates:
         patterns:
           - n8nio/*
 
+  # The deployed stack. tests/unit/image-pins.test.ts fails until these pins and those of
+  # compose.yml agree.
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      automation-images:
+        patterns:
+          - n8nio/*
+
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      automation-images:
+        patterns:
+          - n8nio/*
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

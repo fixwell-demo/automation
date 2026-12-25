@@ -1,0 +1,19 @@
+{
+  "id": "7d1f3a5c-9b24-4e6d-8a10-000000000001",
+  "type": "inquiry.created",
+  "version": 1,
+  "occurred_at": "2026-12-21T09:15:00Z",
+  "source": "website",
+  "data": {
+    "inquiry_id": 101,
+    "name": "Dana Reyes",
+    "email": "dana.reyes.example.com",
+    "phone": "+1 555 0142",
+    "service": "plumbing",
+    "message": "The pipe under my kitchen sink in Northbay has been dripping since this morning. Could someone come and look at it this week?",
+    "preferred_date": "2026-12-28",
+    "postcode": "NB1 4QT",
+    "consent": true,
+    "page_url": "https://site.fixwelldemo.com/contact/"
+  }
+}

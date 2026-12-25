@@ -8,9 +8,15 @@ on:
 permissions:
   contents: read
 
+env:
+  # Installed by the jobs that run deploy/compose.yml as the server does.
+  COMPOSE_VERSION: v5.1.3
+  COMPOSE_SHA256: a0298760c9772d2c06888fc8703a487c94c3c3b0134adeef830742a2fc7647b4
+
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main may be deploying: it is never cancelled, a newer one waits for it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   lint:
@@ -25,7 +31,10 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run lint:workflows
-      - run: shellcheck scripts/import-workflows.sh postgres/init-n8n-role.sh
+      - run: >-
+          shellcheck -x scripts/import-workflows.sh scripts/import-credentials.sh
+          scripts/n8n/import-credentials-inner.sh scripts/deploy-smoke.sh scripts/lib/workflow-ids.sh
+          scripts/migrate.sh scripts/reset-data.sh deploy/start.sh postgres/init-n8n-role.sh
       - name: Check the Compose file
         run: docker compose config -q
         # Dummy values: the file only has to parse, nothing is started.
@@ -35,6 +44,14 @@ jobs:
           N8N_ENCRYPTION_KEY: not-a-secret-ci-config-check
           N8N_RUNNERS_AUTH_TOKEN: not-a-secret-ci-config-check
           N8N_INSTANCE_OWNER_PASSWORD_HASH: not-a-real-hash-ci-config-check
+          INBOUND_HMAC_SECRET: not-a-secret-ci-config-check
+          OPS_APP_HMAC_SECRET: not-a-secret-ci-config-check
+          ANTHROPIC_API_KEY: not-a-secret-ci-config-check
+          HUBSPOT_ACCESS_TOKEN: not-a-secret-ci-config-check
+          SLACK_BOT_TOKEN: not-a-secret-ci-config-check
+          APP_DB_PASSWORD: not-a-secret-ci-config-check
+          IMAP_USER: intake
+          IMAP_PASSWORD: not-a-secret-ci-config-check
 
   unit:
     runs-on: ubuntu-24.04
@@ -50,7 +67,7 @@ jobs:
 
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -84,3 +101,152 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro"
           ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git /repo --redact --no-banner
+
+  deploy-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The server's policy check needs Compose 5 or later, which the runner image does not have.
+      - name: Install Docker Compose 5
+        run: |
+          mkdir -p ~/.docker/cli-plugins
+          curl -fsSL -o ~/.docker/cli-plugins/docker-compose \
+            "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-x86_64"
+          echo "$COMPOSE_SHA256  $HOME/.docker/cli-plugins/docker-compose" | sha256sum -c -
+          chmod +x ~/.docker/cli-plugins/docker-compose
+          docker compose version
+      - name: Check the deploy file against the server's policy
+        # The script of the server, at a fixed commit: what runs here changes only with this line.
+        env:
+          POLICY_COMMIT: a6cdb7297504bf62ad1c30f064991d8317c8534f
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/fixwell-deploy" \
+            "https://raw.githubusercontent.com/fixwell-demo/infra/$POLICY_COMMIT/ansible/roles/deploy/files/fixwell-deploy"
+          bash "$RUNNER_TEMP/fixwell-deploy" --check automation flows.fixwelldemo.com < deploy/compose.yml
+      - name: Check the deploy Compose file
+        run: docker compose -f deploy/compose.yml config -q
+        env:
+          IMAGE_TAG: config-check
+
+  deploy-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # The same Compose major version as the server, so that `up --wait` behaves as it does there.
+      - name: Install Docker Compose 5
+        run: |
+          mkdir -p ~/.docker/cli-plugins
+          curl -fsSL -o ~/.docker/cli-plugins/docker-compose \
+            "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-x86_64"
+          echo "$COMPOSE_SHA256  $HOME/.docker/cli-plugins/docker-compose" | sha256sum -c -
+          chmod +x ~/.docker/cli-plugins/docker-compose
+          docker compose version
+      - run: npm ci
+      - run: npm run deploy:smoke
+
+  build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint, unit, integration, audit, secrets, deploy-check, deploy-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push the image
+        run: |
+          image="ghcr.io/fixwell-demo/automation:$GITHUB_SHA"
+          docker build -t "$image" -f deploy/Dockerfile .
+          docker push "$image"
+
+  deploy:
+    needs: [build]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Deploy
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy "fixwell-ci@$DEPLOY_HOST" "$GITHUB_SHA" < deploy/compose.yml
+      - name: Check that the health webhook answers
+        run: |
+          expected='{"status":"ok","service":"fixwell-automation"}'
+          deadline=$((SECONDS + 180))
+          until [ "$(curl -fsS --max-time 10 https://flows.fixwelldemo.com/webhook/health)" = "$expected" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo 'the health webhook did not answer as expected within 3 minutes' >&2
+              exit 1
+            fi
+            sleep 5
+          done
+      # Shows that the intake workflow is published and that its signature check answers.
+      - name: Check that the inquiry webhook refuses an unsigned request
+        run: |
+          expected='{"error":"invalid_signature"} 401'
+          deadline=$((SECONDS + 180))
+          until [ "$(curl -sS --max-time 10 -w ' %{http_code}' -H 'Content-Type: application/json' \
+            --data '{"probe":true}' https://flows.fixwelldemo.com/webhook/inquiry)" = "$expected" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo 'the inquiry webhook did not refuse an unsigned request within 3 minutes' >&2
+              exit 1
+            fi
+            sleep 5
+          done
+      # Asked as the hub asks from a visitor's browser.
+      - name: Check that the run log is public
+        run: |
+          url='https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage'
+          deadline=$((SECONDS + 180))
+          until [ "$(curl -sS --max-time 10 -H 'Origin: https://fixwelldemo.com' \
+            -D "$RUNNER_TEMP/runs.headers" -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' "$url")" = 200 ] &&
+            jq -e '.runs | type == "array"' "$RUNNER_TEMP/runs.json" >/dev/null &&
+            grep -qi '^access-control-allow-origin: https://fixwelldemo\.com[[:space:]]*$' \
+              "$RUNNER_TEMP/runs.headers"; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo 'the run log did not answer 200 with a list and the CORS header within 3 minutes' >&2
+              exit 1
+            fi
+            sleep 5
+          done
+      - name: Check that only webhooks are public
+        run: |
+          for path in / /rest/settings; do
+            status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "https://flows.fixwelldemo.com$path")
+            echo "$path: $status"
+            [ "$status" = 404 ]
+          done
+          # Routed to n8n, which must answer the bare path with its own 404, not the
+          # editor page and not an error page from in front of it.
+          status=$(curl -sS --max-time 10 -o "$RUNNER_TEMP/webhook.html" -w '%{http_code}' \
+            https://flows.fixwelldemo.com/webhook/)
+          echo "/webhook/: $status"
+          [ "$status" = 404 ]
+          if grep -qE '__n8nSettings|n8n\.io - Workflow Automation' "$RUNNER_TEMP/webhook.html"; then
+            echo '/webhook/ serves the editor page' >&2
+            exit 1
+          fi

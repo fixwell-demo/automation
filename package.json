@@ -16,13 +16,20 @@
     "lint:workflows": "node scripts/lint-workflows.ts",
     "workflows:import": "sh scripts/import-workflows.sh",
     "workflows:export": "node scripts/export-workflows.ts",
+    "credentials:import": "sh scripts/import-credentials.sh",
+    "dns:check": "node scripts/check-mail-dns.ts",
     "owner:hash": "node scripts/hash-owner-password.ts",
-    "up": "docker compose up -d --build --wait && sh scripts/import-workflows.sh",
-    "down": "docker compose down"
+    "db:migrate": "sh scripts/migrate.sh",
+    "data:reset": "sh scripts/reset-data.sh",
+    "up": "docker compose up -d --build --wait && sh scripts/migrate.sh && sh scripts/import-credentials.sh && sh scripts/import-workflows.sh",
+    "down": "docker compose down",
+    "deploy:smoke": "sh scripts/deploy-smoke.sh"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.8",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "bcryptjs": "^3.0.3",
     "eslint": "^10.17.0",
     "prettier": "^3.10.3",

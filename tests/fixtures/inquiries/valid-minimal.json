@@ -1,0 +1,15 @@
+{
+  "id": "7d1f3a5c-9b24-4e6d-8a10-000000000002",
+  "type": "inquiry.created",
+  "version": 1,
+  "occurred_at": "2026-12-22T09:15:00Z",
+  "source": "website",
+  "data": {
+    "inquiry_id": 102,
+    "name": "Tomas Lindqvist",
+    "email": "tomas.lindqvist@example.com",
+    "service": "electrical",
+    "message": "Two sockets in the hallway stopped working.",
+    "consent": true
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fixwelldemo.com/contracts/inquiry.created.json",
+  "title": "inquiry.created",
+  "description": "Sent by the website when a visitor submits the contact / book-a-service form. Owner: website (plugin fixwell-connect). Consumer: automation. Delivery: HTTP POST, `Content-Type: application/json`, body is this document as UTF-8 JSON. Headers: `X-Fixwell-Event: inquiry.created`; `X-Fixwell-Delivery: <uuid, new for every attempt>`; `X-Fixwell-Timestamp: <unix seconds, UTC>`; `X-Fixwell-Signature: sha256=<lowercase hex HMAC-SHA256 of the string \"<timestamp>.<raw request body>\" with the shared secret of the website→automation pair>`. The receiver recomputes the signature over the raw bytes with a constant-time comparison, rejects a timestamp more than 300 seconds from its own clock, and treats `id` as an idempotency key (the website retries a failed delivery with the same `id` and a new delivery id and timestamp). A 2xx answer means accepted; anything else is retried up to 3 times. All data is fictional. Draft written 2026-12-24; the website repository's contracts/inquiry.created.json replaces this file once its plugin slice is merged.",
+  "type": "object",
+  "required": ["id", "type", "version", "occurred_at", "source", "data"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Event id, unique per event, stable across retries.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "type": { "const": "inquiry.created" },
+    "version": {
+      "description": "Schema version of `data`. Additive changes keep the number; a breaking change increments it.",
+      "const": 1
+    },
+    "occurred_at": {
+      "description": "When the form was submitted, ISO 8601 in UTC.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": { "const": "website" },
+    "data": {
+      "type": "object",
+      "required": ["inquiry_id", "name", "email", "service", "message", "consent"],
+      "additionalProperties": false,
+      "properties": {
+        "inquiry_id": {
+          "description": "The website's own id of the stored inquiry.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phone": {
+          "description": "As typed, trimmed. Optional on the form.",
+          "type": ["string", "null"],
+          "maxLength": 40
+        },
+        "service": {
+          "enum": ["plumbing", "electrical", "cleaning", "appliance-repair", "other"]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "preferred_date": {
+          "description": "Day the visitor would like the visit, if given.",
+          "type": ["string", "null"],
+          "format": "date"
+        },
+        "postcode": { "type": ["string", "null"], "maxLength": 16 },
+        "consent": {
+          "description": "The visitor ticked the consent box. The website never sends an inquiry without it.",
+          "const": true
+        },
+        "page_url": {
+          "description": "The page the form was on.",
+          "type": ["string", "null"],
+          "format": "uri",
+          "maxLength": 300
+        }
+      }
+    }
+  }
+}

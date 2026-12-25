@@ -1,0 +1,19 @@
+{
+  "id": "7d1f3a5c-9b24-4e6d-8a10-000000000003",
+  "type": "inquiry.created",
+  "version": 1,
+  "occurred_at": "2026-12-23T09:15:00Z",
+  "source": "website",
+  "data": {
+    "inquiry_id": 103,
+    "name": "Priya Nair",
+    "email": "priya.nair@example.com",
+    "phone": null,
+    "service": "cleaning",
+    "message": "I would like a quote for a move-out clean of a two-bedroom flat in Northbay.",
+    "preferred_date": null,
+    "postcode": null,
+    "consent": true,
+    "page_url": null
+  }
+}

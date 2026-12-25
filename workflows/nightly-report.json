@@ -1,0 +1,1018 @@
+{
+  "id": "fixwellReport0001",
+  "name": "Nightly report",
+  "nodes": [
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000001",
+      "name": "Every night",
+      "notes": "23:50 UTC, the time zone of this workflow. A run missed while the server is down is not made up.",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "50 23 * * *",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000002",
+      "name": "Claim the day",
+      "notes": "One row for each day: whoever inserts it reports that day, so a day is reported once. The claim is kept when the report fails.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5
+        },
+        "query": "WITH ins AS (INSERT INTO daily_reports (day) VALUES ((now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING RETURNING day) SELECT EXISTS (SELECT 1 FROM ins) AS claimed, (now() AT TIME ZONE 'UTC')::date::text AS day",
+        "resource": "database"
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000003",
+      "name": "New day?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-claimed",
+              "leftValue": "={{ $json.claimed === true }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000004",
+      "name": "Already reported?",
+      "notes": "Only a plain \"not claimed\" ends quietly. A Postgres node that fails as a whole hands its input on, which has no such field.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-taken",
+              "leftValue": "={{ $json.claimed === false }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        660,
+        500
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000005",
+      "name": "Read figures",
+      "notes": "The figures of the current UTC day, and where to write them. Figures only: nothing of an inquiry's content.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5
+        },
+        "query": "WITH today AS (SELECT date_trunc('day', now(), 'UTC') AS starts_at), runs AS (SELECT count(*) AS inquiries, count(*) FILTER (WHERE channel = 'form') AS form, count(*) FILTER (WHERE channel = 'email') AS email, count(*) FILTER (WHERE urgency = 'emergency') AS emergency, count(*) FILTER (WHERE urgency = 'soon') AS soon, count(*) FILTER (WHERE urgency = 'routine') AS routine, count(*) FILTER (WHERE classification_source = 'fallback') AS fallback, count(*) FILTER (WHERE result = 'error') AS with_failed_step, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms FROM intake_runs, today WHERE at >= today.starts_at AND at < today.starts_at + interval '24 hours'), failed AS (SELECT count(*) AS failures FROM workflow_failures, today WHERE at >= today.starts_at AND at < today.starts_at + interval '24 hours') SELECT (today.starts_at AT TIME ZONE 'UTC')::date::text AS day, runs.inquiries::integer AS inquiries, runs.form::integer AS form, runs.email::integer AS email, runs.emergency::integer AS emergency, runs.soon::integer AS soon, runs.routine::integer AS routine, runs.fallback::integer AS fallback, runs.with_failed_step::integer AS with_failed_step, failed.failures::integer AS failures, runs.avg_duration_ms::integer AS avg_duration_ms, (SELECT value FROM app_settings WHERE key = 'google_service_account_email') AS service_account_email, (SELECT value FROM app_settings WHERE key = 'google_sheet_id') AS sheet_id, (SELECT value FROM app_settings WHERE key = 'google_sheet_range') AS sheet_range FROM today, runs, failed",
+        "resource": "database"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000006",
+      "name": "Figures read?",
+      "notes": "Without all three settings no request is sent: none with an empty id.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-figures",
+              "leftValue": "={{ typeof $json.inquiries === 'number' && [$json.service_account_email, $json.sheet_id, $json.sheet_range].every((value) => typeof value === 'string' && value !== '') }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        880,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "credentials": {
+        "jwtAuth": {
+          "id": "fixwellCredGoogle1",
+          "name": "Google service account"
+        }
+      },
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000007",
+      "name": "Sign assertion",
+      "notes": "Signed here, in n8n's main process: there is no Code node, so neither the assertion nor the token it buys reaches the task runner.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "claimsJson": "={{ JSON.stringify([Math.floor(Date.now() / 1000)].map((iat) => ({ iss: $json.service_account_email, scope: 'https://www.googleapis.com/auth/spreadsheets', aud: 'https://oauth2.googleapis.com/token', iat, exp: iat + 300 }))[0]) }}",
+        "operation": "sign",
+        "options": {},
+        "useJson": true
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "type": "n8n-nodes-base.jwt",
+      "typeVersion": 1
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000008",
+      "maxTries": 2,
+      "name": "Get access token",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "grant_type",
+              "value": "urn:ietf:params:oauth:grant-type:jwt-bearer"
+            },
+            {
+              "name": "assertion",
+              "value": "={{ $json.token }}"
+            }
+          ]
+        },
+        "contentType": "form-urlencoded",
+        "method": "POST",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "url": "http://egress:8080/google-oauth/token"
+      },
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000009",
+      "name": "Token received?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-token",
+              "leftValue": "={{ $json.statusCode === 200 && typeof $json.body?.access_token === 'string' && $json.body.access_token !== '' }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1760,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000010",
+      "maxTries": 2,
+      "name": "Append row",
+      "notes": "The second try follows a request that got no answer, which the sheet may have taken all the same: the row can then be there twice.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.body.access_token }}"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify([$('Read figures').first().json].map((f) => ({ values: [[f.day, f.inquiries, f.form, f.email, f.emergency, f.soon, f.routine, f.fallback, f.with_failed_step, f.failures, f.avg_duration_ms]] }))[0]) }}",
+        "method": "POST",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "url": "=http://egress:8080/google-sheets/v4/spreadsheets/{{ encodeURIComponent($('Read figures').first().json.sheet_id) }}/values/{{ encodeURIComponent($('Read figures').first().json.sheet_range) }}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
+      },
+      "position": [
+        1980,
+        0
+      ],
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000011",
+      "name": "Row appended?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-appended",
+              "leftValue": "={{ $json.statusCode === 200 && $json.body?.updates?.updatedRows === 1 }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2200,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000012",
+      "name": "Mark done",
+      "notes": "The row is in the sheet by now. If this statement fails the execution fails and the day stays pending: the sheet then has the row although the day is not marked.",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5,
+          "queryReplacement": "={{ [$('Claim the day').first().json.day, $('Read figures').first().json.inquiries] }}"
+        },
+        "query": "UPDATE daily_reports SET result = 'ok', inquiries = $2, duration_ms = (extract(epoch FROM now() - at) * 1000)::integer WHERE day = $1",
+        "resource": "database"
+      },
+      "position": [
+        2420,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000013",
+      "name": "Keep token failure",
+      "notes": "First on every way to a failure: keeps fixed fields only, so that no answer, token or assertion reaches an error message or the error workflow.",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c4f1a8b2-6d39-4e07-b512-000000000101",
+              "name": "day",
+              "type": "string",
+              "value": "={{ $('Claim the day').first().json.day }}"
+            },
+            {
+              "id": "c4f1a8b2-6d39-4e07-b512-000000000102",
+              "name": "step",
+              "type": "string",
+              "value": "token"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "position": [
+        1980,
+        200
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000014",
+      "name": "Keep append failure",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c4f1a8b2-6d39-4e07-b512-000000000103",
+              "name": "day",
+              "type": "string",
+              "value": "={{ $('Claim the day').first().json.day }}"
+            },
+            {
+              "id": "c4f1a8b2-6d39-4e07-b512-000000000104",
+              "name": "step",
+              "type": "string",
+              "value": "append"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "position": [
+        2420,
+        300
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000015",
+      "name": "Keep database failure",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c4f1a8b2-6d39-4e07-b512-000000000105",
+              "name": "day",
+              "type": "string",
+              "value": "={{ $('Claim the day').first().json.day }}"
+            },
+            {
+              "id": "c4f1a8b2-6d39-4e07-b512-000000000106",
+              "name": "step",
+              "type": "string",
+              "value": "database"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "position": [
+        1100,
+        400
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000016",
+      "name": "Drop the answers",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c4f1a8b2-6d39-4e07-b512-000000000107",
+              "name": "day",
+              "type": "string",
+              "value": "={{ $('Claim the day').first().json.day }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "position": [
+        2640,
+        500
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000017",
+      "name": "Mark failed: token",
+      "notes": "Goes on to the Stop node whether or not the day could be marked: the failed execution is what raises the alert.",
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5,
+          "queryReplacement": "={{ [$json.day, $json.step] }}"
+        },
+        "query": "UPDATE daily_reports SET result = 'error', failed_step = $2, duration_ms = (extract(epoch FROM now() - at) * 1000)::integer WHERE day = $1",
+        "resource": "database"
+      },
+      "position": [
+        2200,
+        200
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000018",
+      "name": "Mark failed: append",
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5,
+          "queryReplacement": "={{ [$json.day, $json.step] }}"
+        },
+        "query": "UPDATE daily_reports SET result = 'error', failed_step = $2, duration_ms = (extract(epoch FROM now() - at) * 1000)::integer WHERE day = $1",
+        "resource": "database"
+      },
+      "position": [
+        2640,
+        300
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000019",
+      "name": "Mark failed: database",
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5,
+          "queryReplacement": "={{ [$json.day, $json.step] }}"
+        },
+        "query": "UPDATE daily_reports SET result = 'error', failed_step = $2, duration_ms = (extract(epoch FROM now() - at) * 1000)::integer WHERE day = $1",
+        "resource": "database"
+      },
+      "position": [
+        1320,
+        400
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000020",
+      "name": "Stop: token",
+      "parameters": {
+        "errorMessage": "nightly report failed: token"
+      },
+      "position": [
+        2420,
+        600
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000021",
+      "name": "Stop: append",
+      "parameters": {
+        "errorMessage": "nightly report failed: append"
+      },
+      "position": [
+        2860,
+        600
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000022",
+      "name": "Stop: database",
+      "parameters": {
+        "errorMessage": "nightly report failed: database"
+      },
+      "position": [
+        2860,
+        700
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000024",
+      "name": "Assertion signed?",
+      "notes": "A JWT node that fails as a whole, its credential missing or unreadable, hands its input on: no request is sent without an assertion.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-signed",
+              "leftValue": "={{ typeof $json.token === 'string' && $json.token !== '' }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000025",
+      "name": "Marked?",
+      "notes": "A Postgres node that fails as a whole hands its input on, here the answer of the sheet: that is a failure, not a quiet end. An update that matches no row still succeeds.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-marked",
+              "leftValue": "={{ $json.success === true }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2640,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    }
+  ],
+  "connections": {
+    "Already reported?": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Stop: database",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Append row": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Row appended?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep append failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Assertion signed?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Get access token",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep token failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Claim the day": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "New day?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Stop: database",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Drop the answers": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Stop: database",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every night": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Claim the day",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Figures read?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Sign assertion",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep database failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Get access token": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Token received?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep token failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Keep append failure": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Mark failed: append",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Keep database failure": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Mark failed: database",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Keep token failure": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Mark failed: token",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark done": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Marked?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Drop the answers",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark failed: append": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Stop: append",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark failed: database": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Stop: database",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Mark failed: token": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Stop: token",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Marked?": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Drop the answers",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "New day?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Read figures",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Already reported?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Read figures": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Figures read?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep database failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Row appended?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Mark done",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep append failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Sign assertion": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Assertion signed?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep token failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Token received?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Append row",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep token failure",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "errorWorkflow": "fixwellErrors0001",
+    "executionOrder": "v1",
+    "executionTimeout": 120,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "timezone": "UTC"
+  }
+}

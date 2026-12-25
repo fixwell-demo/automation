@@ -54,8 +54,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: scripts/check-mail-dns.ts
+    tests: tests/unit/mail-dns.test.ts
     runs:
   - skill: workflow-error-handling
     title: Error workflow, retries and a tested failure path

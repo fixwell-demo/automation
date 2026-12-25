@@ -28,7 +28,7 @@ each part.
 | Slack alerts with action buttons                               | alert with buttons built, runs locally against mocks; handling the Acknowledge action is planned |
 | Google Sheets and Gmail steps                                  | planned                                                                                          |
 | Inbound email processed over IMAP                              | built, runs locally against a local mail server and mocks                                        |
-| Sending domain with SPF, DKIM and DMARC                        | planned                                                                                          |
+| Sending domain with SPF, DKIM and DMARC                        | record check built and tested; no mail provider or records for the demo domain yet               |
 | Error workflow, retries and a tested failure path              | built, runs locally against mocks                                                                |
 | Public run log with masked values                              | built, runs locally                                                                              |
 | Application database with migrations and a reset to demo data  | built, runs locally                                                                              |
@@ -58,6 +58,16 @@ Inquiries that get through the pipeline are recorded with masked values. Failed 
 intake, the mailbox intake and the run log are recorded and announced to Slack (the mock server
 locally), within stated limits. A public read-only endpoint serves both lists.
 [What is stored, the error workflow, the run log and the reset](docs/runs-and-errors.md).
+
+## Sending domain records
+
+A script reads a domain's SPF, DKIM and DMARC records from DNS and reports what is missing, broken
+or weak. No mail provider has been set up for the demo's domain yet.
+[The record template, what is checked and what is not](docs/email-deliverability.md).
+
+```sh
+npm run dns:check -- --domain example.com --dkim-selector sel1
+```
 
 ## Running it locally
 
@@ -165,8 +175,10 @@ It runs three layers in order:
   notice every rule of the contract), the signing helper, the builder of test mail, the credential
   builder, the migration runner, the reset, the Code nodes of the intake, the mailbox intake, the
   error workflow and the run log, the workflow wiring,
-  the deployment files, the failure paths of the import scripts against a stub `docker`, and the
-  masking of secrets in test output. They do not need Docker.
+  the deployment files, the failure paths of the import scripts against a stub `docker`, the
+  masking of secrets in test output, and the
+  [sending-domain record check](docs/email-deliverability.md#tests) including its command line
+  against a fake DNS server. They do not need Docker.
 - Integration tests (`npm run test:integration`): start the real stack with generated secrets. They
   check health, authentication on the editor API, which parts of the public API are switched off,
   the imported and published webhook, request recording by the mock server, delivery to the local

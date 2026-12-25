@@ -375,6 +375,16 @@ describe('a hostile mail', () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
+  // "From" is cut to 500 characters before; the longer one shows that nothing grows with a square.
+  it.each([500, 20_000])('reads a From header of %i characters of "@" at once', (length) => {
+    for (const from of ['@'.repeat(length), 'a@'.repeat(length / 2)]) {
+      const started = performance.now();
+
+      expect(parse({ from })).toEqual({ skip: true, reason: 'no_sender' });
+      expect(performance.now() - started).toBeLessThan(50);
+    }
+  });
+
   it('does not affect the other items of its batch', () => {
     const throwing = {
       get from(): string {

@@ -405,8 +405,11 @@ describe('one mail of a batch whose CRM call fails', () => {
 /**
  * Sends a mail that is skipped and waits until it is read. The trigger notices what arrives in the
  * 15 s after it only later, together: the mails sent right after this come as one batch.
+ * Resolves with the number of mailbox executions there are once that skipped mail has had its own,
+ * so that a wait for another one is a wait for the batch.
  */
-async function openBatch(): Promise<void> {
+async function openBatch(): Promise<number> {
+  const started = await executionCount(MAILBOX_WORKFLOW_ID);
   await send(
     mail('Quill Marlowe <quill@example.com>', 'Away', {
       text: 'I am away.',
@@ -414,6 +417,19 @@ async function openBatch(): Promise<void> {
     }),
   );
   await allRead();
+  await vi.waitFor(
+    async () => {
+      expect(await executionCount(MAILBOX_WORKFLOW_ID)).toBeGreaterThan(started);
+    },
+    { timeout: MAIL_TIMEOUT_MS, interval: 500 },
+  );
+  return executionCount(MAILBOX_WORKFLOW_ID);
+}
+
+/** Says in the test output whether the batch was one, which the test does not depend on. */
+async function reportBatch(opened: number, mails: number): Promise<void> {
+  const executions = (await executionCount(MAILBOX_WORKFLOW_ID)) - opened;
+  console.info(`${String(mails)} mails arrived in ${String(executions)} mailbox execution(s)`);
 }
 
 describe('a mail that cannot be recorded', () => {
@@ -484,9 +500,16 @@ describe('a mail that cannot be recorded', () => {
 
       const allow = await refuseSecondEmail();
       try {
-        await openBatch();
+        const opened = await openBatch();
         await send(...three);
         await allRead();
+        // Two runs and the alert: the refused mail may be in any of the batches, had they split.
+        await vi.waitFor(
+          async () => {
+            expect(await runsOf(...three)).toHaveLength(2);
+          },
+          { timeout: MAIL_TIMEOUT_MS, interval: 500 },
+        );
         await vi.waitFor(
           async () => {
             expect(await alertsSent()).toHaveLength(1);
@@ -495,6 +518,7 @@ describe('a mail that cannot be recorded', () => {
         );
         await sleep(SETTLE_MS);
         await waitForIdle(MAILBOX_WORKFLOW_ID);
+        await reportBatch(opened, three.length);
       } finally {
         await allow();
       }
@@ -523,6 +547,7 @@ describe('a mail that cannot be recorded', () => {
     async () => {
       await clearEmailEvents();
       await resetMock();
+      const failures = (await workflowFailures()).length;
       const before = await newest(MAILBOX_WORKFLOW_ID);
       const lost = mail('Orrin Vail <orrin.vail@example.com>', 'Hinge', {
         text: 'A hinge is broken.',
@@ -547,6 +572,7 @@ describe('a mail that cannot be recorded', () => {
       const alerts = await failureAlerts();
       expect(alerts).toHaveLength(1);
       expect(JSON.stringify(alerts[0]?.body)).toContain('at Stop: mail not processed');
+      expect((await workflowFailures()).length).toBe(failures);
       expect(await runsOf(lost)).toEqual([]);
 
       const next = mail('Tova Lind <tova.lind@example.com>', 'Seal', { text: 'The seal leaks.' });
@@ -571,12 +597,19 @@ describe('the hourly cap', () => {
         mail('Juno Ashby <juno.ashby@example.com>', 'Latch', { text: 'The latch sticks.' }),
       ];
 
-      await openBatch();
+      const opened = await openBatch();
       await send(...two);
-      // Should they arrive apart after all, the cap still admits one of them: nothing below
-      // counts executions.
-      await read(before);
+      // Waits for an execution of the batch's own. Should the two arrive apart after all, the cap
+      // still admits one of them: nothing below counts executions.
+      await read({ ...before, mailboxRuns: opened });
+      await vi.waitFor(
+        async () => {
+          expect(await runsOf(...two)).not.toHaveLength(0);
+        },
+        { timeout: MAIL_TIMEOUT_MS, interval: 500 },
+      );
       await mockRequests();
+      await reportBatch(opened, two.length);
 
       expect((await intakeRuns()).length).toBe(before.runs + 1);
       expect((await workflowFailures()).length).toBe(before.failures);

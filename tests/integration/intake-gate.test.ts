@@ -5,6 +5,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 
 import {
+  clearEmailEvents,
+  clearFormEvents,
+  insertEmailEvents,
+  insertFormEvents,
   lockTable,
   processedCount,
   processedEvent,
@@ -83,7 +87,12 @@ function strings(value: unknown): string[] {
   return typeof value === 'object' && value !== null ? Object.values(value).flatMap(strings) : [];
 }
 
-beforeEach(resetMock);
+// This file and the ones before it send more inquiries than the hourly cap lets through: each
+// test starts at zero.
+beforeEach(async () => {
+  await clearFormEvents();
+  await resetMock();
+});
 
 // Nothing here ends as a failed execution, neither a refused request nor an accepted event, whose
 // pipeline runs against services that answer. "Nothing was sent" above leaves the alerts of the
@@ -503,6 +512,83 @@ describe('the duplicate check', () => {
 
     expect(await processedCount()).toBe(before);
     expect(await processedEvent(event.id)).toBeUndefined();
+  });
+});
+
+describe('the hourly cap', () => {
+  const CAP = 60;
+  const TOO_MANY = '{"error":"too_many_inquiries"}';
+  // How long a further execution, row or alert is given to show up where none is expected.
+  const SETTLE_MS = 3_000;
+
+  const ids = (count: number): string[] => Array.from({ length: count }, () => randomUUID());
+  const send = (event: Event): Promise<Answer> => postInquiry(event, { keepId: true });
+
+  function expectRefused(answer: Answer): void {
+    expect(answer.text).toBe(TOO_MANY);
+    expect(answer.status).toBe(429);
+    expect(answer.retryAfter).toBe('600');
+  }
+
+  // The website inquiries are cleared before each test of this file, above.
+  afterAll(clearEmailEvents);
+
+  it('refuses a new inquiry after 60 in the hour, and keeps and sends nothing', async () => {
+    await insertFormEvents(ids(CAP), 59);
+    await waitForIdle(INTAKE_WORKFLOW_ID);
+    const latest = await latestExecution(INTAKE_WORKFLOW_ID);
+    const failures = await workflowFailures();
+    const count = await processedCount();
+    const event = plumbing();
+
+    expectRefused(await send(event));
+
+    await sleep(SETTLE_MS);
+    expect(await mockRequests()).toEqual([]);
+    expect(await processedCount()).toBe(count);
+    expect(await processedEvent(event.id)).toBeUndefined();
+    expect(await latestExecution(INTAKE_WORKFLOW_ID)).toEqual(latest);
+    expect(await workflowFailures()).toEqual(failures);
+    expect(await failureAlerts()).toEqual([]);
+  });
+
+  it('accepts the 60th and refuses the next, which is accepted once the count is gone', async () => {
+    const seeded = ids(CAP - 1);
+    await insertFormEvents(seeded);
+    const last = plumbing();
+    expectAccepted(await send(last), last.id);
+    const next = plumbing();
+
+    expectRefused(await send(next));
+
+    await clearFormEvents(seeded);
+    expectAccepted(await send(next), next.id);
+  });
+
+  it('does not count what was accepted more than an hour ago', async () => {
+    await insertFormEvents(ids(CAP), 61);
+    const event = plumbing();
+
+    expectAccepted(await send(event), event.id);
+  });
+
+  it('does not count emails', async () => {
+    await insertEmailEvents(CAP);
+    const event = plumbing();
+
+    expectAccepted(await send(event), event.id);
+  });
+
+  it('still answers an event accepted earlier as a duplicate', async () => {
+    const event = plumbing();
+    expectAccepted(await send(event), event.id);
+    await insertFormEvents(ids(CAP - 1));
+    expectRefused(await send(plumbing()));
+
+    const answer = await send(event);
+
+    expect(answer.json).toEqual(duplicate(event.id));
+    expect(answer.status).toBe(200);
   });
 });
 

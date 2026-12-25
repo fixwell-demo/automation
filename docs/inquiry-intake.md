@@ -36,7 +36,14 @@ the workflow cannot verify a signature over it. The timestamp must be within
 | 200    | `{"status":"duplicate","id":"..."}`             | this event id has been accepted before          |
 | 401    | `{"error":"invalid_signature"}`                 | bad signature or timestamp, or a multipart body |
 | 422    | `{"error":"invalid_payload","details":["..."]}` | the body breaks the contract                    |
+| 429    | `{"error":"too_many_inquiries"}`                | over the hourly cap; send it again later        |
 | 503    | `{"error":"temporarily_unavailable"}`           | the duplicate check failed; send it again       |
+
+The 429 is sent for a new event when 60 website inquiries have been accepted in the last hour
+([hourly cap](#hourly-cap)). It carries `Retry-After: 600`. Nothing is recorded or processed, so
+the sender may send the same event again later. An event that was accepted before is still
+answered with 200. Below the cap, two requests with the same new event id that arrive at the same
+moment get one 202 and one 200.
 
 Each entry of `details` is a path and a rule name, for example `data.email: format`. Submitted
 values and unknown key names are not repeated back.
@@ -73,7 +80,8 @@ Steps 1 to 5 belong to the webhook. An email enters at step 6 and skips step 10
 3. **Validate** against the contract. The Code node has no schema library, so the validator is
    written by hand, with format checks that follow `ajv-formats`. A failure is answered
    with 422.
-4. **Check for a duplicate** by event id. A repeat is answered with 200 and goes no further.
+4. **Check for a duplicate** by event id, and the [hourly cap](#hourly-cap). A repeat is
+   answered with 200, and a new event over the cap with 429; neither goes further.
 5. **Respond** 202. Everything below happens after the sender has its answer.
 6. **Mask** the name, email address and phone number, for the alert, the deal name and the run
    record.
@@ -229,10 +237,11 @@ records it and posts an alert, within the limits described there.
 ## Idempotency
 
 Duplicates are detected by event id, in lower case and without a `urn:uuid:` prefix, with one
-statement on a unique key in the application database:
+statement on a unique key in the application database. The same statement applies the
+[hourly cap](#hourly-cap); its second parameter is the cap, 60, a constant in the workflow:
 
 ```sql
-WITH ins AS (INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted
+WITH recent AS (SELECT count(*) AS n FROM processed_events WHERE channel = 'form' AND first_seen_at > now() - interval '1 hour'), known AS (SELECT 1 FROM processed_events WHERE event_id = $1), ins AS (INSERT INTO processed_events (event_id) SELECT $1 FROM recent WHERE recent.n < $2 AND NOT EXISTS (SELECT 1 FROM known) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted, EXISTS (SELECT 1 FROM known) AS known, (SELECT n >= $2 FROM recent) AS capped
 ```
 
 The primary key decides, so of several deliveries of one id that arrive at the same moment exactly
@@ -247,6 +256,20 @@ Known limitations:
   the sender retrying the same event gets `duplicate` and nothing is repaired.
 - The [reset](runs-and-errors.md#reset), meant to run every night, empties the table. An id sent
   before it is accepted again.
+
+## Hourly cap
+
+The webhook accepts at most 60 website inquiries in an hour, counted over the last 60 minutes in
+`processed_events`. Emails do not count, and have a [cap of their own](mailbox-intake.md#hourly-cap).
+Refused requests and duplicates do not count either.
+
+The cap exists because every accepted inquiry causes a Claude call, writes to the CRM and an
+alert. The proxy's rate limit does not bound this: it counts per address, and the website's server
+is one address.
+
+Requests with different ids that arrive at the same moment can all see 59 and all pass, so the cap
+can be overshot slightly. The nightly reset empties the table the cap counts, so the count starts
+again.
 
 ## Credentials and outbound calls
 

@@ -325,6 +325,27 @@ export async function refuseSecondEmail(): Promise<() => Promise<void>> {
   };
 }
 
+/**
+ * Forgets the accepted website inquiries, and with them what counts towards the hourly cap; with
+ * `ids`, only those of these events.
+ */
+export async function clearFormEvents(ids?: string[]): Promise<void> {
+  const only =
+    ids === undefined
+      ? ''
+      : ` AND event_id IN (${ids.map((id) => literal(checked(id, HEX_AND_DASHES))).join(', ')})`;
+  await psql('fixwell_app', `DELETE FROM processed_events WHERE channel = 'form'${only}`);
+}
+
+/** Website inquiries with these event ids, accepted `minutesAgo` minutes ago. */
+export function insertFormEvents(ids: string[], minutesAgo = 0): Promise<void> {
+  const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  return insert(
+    'processed_events',
+    ids.map((id) => ({ event_id: id, channel: 'form', first_seen_at: at })),
+  );
+}
+
 /** As the superuser. Used to take a table away from the workflow, and to put it back. */
 export async function renameTable(from: string, to: string): Promise<void> {
   await psql(

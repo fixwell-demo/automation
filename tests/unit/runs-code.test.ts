@@ -256,7 +256,16 @@ describe('the stored failure message', () => {
     expect(outputOf(message)).toBe(message);
   });
 
+  it.each(['token', 'append', 'database'])("is shown when it is the report's own: %s", (step) => {
+    expect(outputOf(`nightly report failed: ${step}`)).toBe(`nightly report failed: ${step}`);
+  });
+
   it.each([
+    'nightly report failed: token for dana@example.com',
+    'nightly report failed: append\nDana',
+    'nightly report failed: databases',
+    'Dana: nightly report failed: token',
+    'nightly report failed: slack',
     'duplicate key value violates unique constraint (email)=(dana@example.com)',
     'intake completed with failures: ',
     'intake completed with failures: ops_app for Dana Reyes',

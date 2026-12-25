@@ -14,10 +14,10 @@ import {
   dailyReports,
   deleteDailyReport,
   emptyRunLog,
-  executionCount,
-  failedExecutionCount,
+  failedExecutionsSince,
   insertFailure,
   insertIntakeRuns,
+  newestExecutionId,
   removeSetting,
   storedExecutionData,
   workflowFailures,
@@ -76,9 +76,11 @@ async function giveTheDayBack(): Promise<void> {
   await deleteDailyReport();
 }
 
-/** The runs the public log serves for the report. */
-async function publicRuns(): Promise<{ input: string; output: string; result: string }[]> {
-  const response = await fetch(`${n8nUrl}/webhook/runs?skill=google-workspace-apis`);
+/** The runs the public log serves for a skill; the report's by default. */
+async function publicRuns(
+  skill = 'google-workspace-apis',
+): Promise<{ input: string; output: string; result: string }[]> {
+  const response = await fetch(`${n8nUrl}/webhook/runs?skill=${skill}`);
   expect(response.status).toBe(200);
   const body = (await response.json()) as {
     runs: { input: string; output: string; result: string }[];
@@ -115,7 +117,11 @@ describe('with the test copy published', () => {
   }, HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
-    await stopTestCopy();
+    await stopTestCopy().catch((error: unknown) => {
+      throw new Error('the test copy could not be removed and may still fire in the test stack', {
+        cause: error,
+      });
+    });
   }, HOOK_TIMEOUT_MS);
 
   it('leaves a day that is still being reported out of the public log', async () => {
@@ -218,11 +224,22 @@ describe('with the test copy published', () => {
     it(
       'sends nothing more when it fires again the same day',
       async () => {
-        // n8n's database keeps a row of every firing for a while: that is the sign of one.
-        const before = await executionCount(REPORT_TEST_WORKFLOW_ID);
+        // n8n's database gets a row for every firing: a newer id is the sign of one.
+        let newest = await newestExecutionId(REPORT_TEST_WORKFLOW_ID);
+        let firings = 0;
         await expect
-          .poll(() => executionCount(REPORT_TEST_WORKFLOW_ID), { timeout: 45_000, interval: 1_000 })
-          .toBeGreaterThanOrEqual(before + 2);
+          .poll(
+            async () => {
+              const id = await newestExecutionId(REPORT_TEST_WORKFLOW_ID);
+              if (id > newest) {
+                newest = id;
+                firings += 1;
+              }
+              return firings;
+            },
+            { timeout: 45_000, interval: 1_000 },
+          )
+          .toBeGreaterThanOrEqual(2);
         await waitForIdle(REPORT_TEST_WORKFLOW_ID);
 
         expect(await requestsTo('google-oauth')).toHaveLength(1);
@@ -296,6 +313,18 @@ describe('with the test copy published', () => {
       rule: { service: 'google-sheets', body: { spreadsheetId: 'mock-spreadsheet-id' } },
       sent: [1, 1],
     },
+    {
+      name: 'the token call is answered with a redirect',
+      step: 'token',
+      rule: {
+        service: 'google-oauth',
+        path: '/token',
+        status: 307,
+        headers: { location: 'http://egress:8080/google-oauth/elsewhere' },
+      },
+      // One request: the assertion is not sent on.
+      sent: [1, 0],
+    },
     { name: 'a setting is missing', step: 'database', sent: [0, 0] },
   ];
 
@@ -344,13 +373,20 @@ describe('with the test copy published', () => {
         result: 'error',
       });
 
-      const stored = [
-        await storedExecutionData(REPORT_TEST_WORKFLOW_ID),
-        await storedExecutionData(ERROR_WORKFLOW_ID),
-      ].join(' ');
-      // Without stored data there would be nothing to look through.
-      expect(stored).toContain('Every night');
-      const announced = JSON.stringify([recorded, alerts, await publicRuns()]);
+      const failureRuns = await publicRuns('workflow-error-handling');
+      expect(failureRuns.map(({ output }) => output)).toEqual([message]);
+
+      // Without stored data there would be nothing to look through. n8n's sweep can have just
+      // removed it: the next firing stores a row again.
+      const stored = await vi.waitFor(async () => {
+        const data = [
+          await storedExecutionData(REPORT_TEST_WORKFLOW_ID),
+          await storedExecutionData(ERROR_WORKFLOW_ID),
+        ].join(' ');
+        expect(data).toContain('Every night');
+        return data;
+      }, WAIT);
+      const announced = JSON.stringify([recorded, alerts, await publicRuns(), failureRuns]);
       const assertion = assertionOf(tokenRequests[0]);
       if (sent[0] > 0) expect(assertion).toMatch(/^eyJ/);
       // The header of the assertion, which it shares with any other one of this service account.
@@ -367,7 +403,7 @@ describe('with the test copy published', () => {
     async () => {
       await emptyRunLog();
       await resetMock();
-      const failed = await failedExecutionCount(REPORT_TEST_WORKFLOW_ID);
+      const before = await newestExecutionId(REPORT_TEST_WORKFLOW_ID);
       await program({
         service: 'google-oauth',
         path: '/token',
@@ -390,7 +426,7 @@ describe('with the test copy published', () => {
       await waitForIdle(ERROR_WORKFLOW_ID);
 
       expect(await requestsTo('google-sheets')).toHaveLength(2);
-      expect(await failedExecutionCount(REPORT_TEST_WORKFLOW_ID)).toBe(failed);
+      expect(await failedExecutionsSince(REPORT_TEST_WORKFLOW_ID, before)).toBe(0);
       expect(await workflowFailures()).toEqual([]);
       expect(await alertsSent()).toEqual([]);
     },

@@ -535,12 +535,14 @@ describe('the nightly report', () => {
       'Already reported?': [[], ['Stop: database']],
       'Read figures': [['Figures read?'], ['Keep database failure']],
       'Figures read?': [['Sign assertion'], ['Keep database failure']],
-      'Sign assertion': [['Get access token'], ['Keep token failure']],
+      'Sign assertion': [['Assertion signed?'], ['Keep token failure']],
+      'Assertion signed?': [['Get access token'], ['Keep token failure']],
       'Get access token': [['Token received?'], ['Keep token failure']],
       'Token received?': [['Append row'], ['Keep token failure']],
       'Append row': [['Row appended?'], ['Keep append failure']],
       'Row appended?': [['Mark done'], ['Keep append failure']],
-      'Mark done': [[], ['Drop the answers']],
+      'Mark done': [['Marked?'], ['Drop the answers']],
+      'Marked?': [[], ['Drop the answers']],
       'Keep token failure': [['Mark failed: token']],
       'Keep append failure': [['Mark failed: append']],
       'Keep database failure': [['Mark failed: database']],
@@ -580,6 +582,30 @@ describe('the nightly report', () => {
     }
     // The input, passed on by a node that failed as a whole.
     expect(condition('Figures read?', { claimed: true, day: '2026-01-01' })).toBe(false);
+  });
+
+  // A JWT node that fails as a whole, its credential missing, hands its input on.
+  it('asks for a token only with an assertion', () => {
+    expect(condition('Assertion signed?', { token: 'signed' })).toBe(true);
+    for (const item of [{ token: '' }, { token: 1 }, { inquiries: 0, sheet_id: 'sheet' }, {}]) {
+      expect(condition('Assertion signed?', item)).toBe(false);
+    }
+  });
+
+  // A Postgres node that fails as a whole hands its input on: here the answer of the sheet.
+  it('ends quietly only on a plain success of the last statement', () => {
+    expect(condition('Marked?', { success: true })).toBe(true);
+    for (const item of [{ success: 'true' }, { statusCode: 200, body: {} }, {}]) {
+      expect(condition('Marked?', item)).toBe(false);
+    }
+  });
+
+  it('follows no redirect, which would send the assertion or the token on', () => {
+    for (const name of ['Get access token', 'Append row']) {
+      expect(parametersOf(name)).toMatchObject({
+        options: { redirect: { redirect: { followRedirects: false } } },
+      });
+    }
   });
 
   it('goes on only with a token, and only with one appended row', () => {
@@ -828,6 +854,7 @@ describe('the nightly report', () => {
       executionTimeout: 120,
       saveDataErrorExecution: 'none',
       saveDataSuccessExecution: 'none',
+      saveManualExecutions: false,
       timezone: 'UTC',
     });
     expect((report() as Workflow & { id: string }).id).toBe('fixwellReport0001');

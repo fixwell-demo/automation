@@ -184,7 +184,8 @@ export async function emptyRunLog(): Promise<void> {
 
 /**
  * Every execution of a workflow, from n8n's own database: the REST API does not list a successful
- * one that is not to be saved, and its row stays until n8n prunes it, much later than a test run.
+ * one that is not to be saved. n8n removes such a row at its next sweep, every 15 minutes, so the
+ * count can drop while a test runs.
  */
 export async function executionCount(workflowId: string): Promise<number> {
   const id = checked(workflowId, WORKFLOW_ID);
@@ -206,10 +207,21 @@ export function storedExecutionData(workflowId: string): Promise<string> {
   );
 }
 
-/** How many executions of a workflow have failed, deleted ones included. */
-export async function failedExecutionCount(workflowId: string): Promise<number> {
+/**
+ * The id of the newest execution of a workflow that n8n's database still holds, or 0. Ids only
+ * grow, so they tell runs apart also when n8n has removed older rows.
+ */
+export async function newestExecutionId(workflowId: string): Promise<number> {
   const id = checked(workflowId, WORKFLOW_ID);
-  const query = `SELECT count(*) FROM execution_entity WHERE "workflowId" = '${id}' AND status = 'error'`;
+  const query = `SELECT coalesce(max(id), 0) FROM execution_entity WHERE "workflowId" = '${id}'`;
+  return Number(await psql('postgres', query, 'n8n'));
+}
+
+/** How many failed executions of a workflow newer than `after` there are, deleted ones included. */
+export async function failedExecutionsSince(workflowId: string, after: number): Promise<number> {
+  const id = checked(workflowId, WORKFLOW_ID);
+  const query = `SELECT count(*) FROM execution_entity
+    WHERE "workflowId" = '${id}' AND status = 'error' AND id > ${String(Math.trunc(after))}`;
   return Number(await psql('postgres', query, 'n8n'));
 }
 

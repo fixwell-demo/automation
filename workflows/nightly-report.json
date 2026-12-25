@@ -32,7 +32,7 @@
       },
       "id": "c4f1a8b2-6d39-4e07-b512-000000000002",
       "name": "Claim the day",
-      "notes": "One row for each day: whoever inserts it reports that day, so a day reaches the sheet once. The claim is kept when the report fails.",
+      "notes": "One row for each day: whoever inserts it reports that day, so a day is reported once. The claim is kept when the report fails.",
       "onError": "continueErrorOutput",
       "parameters": {
         "operation": "executeQuery",
@@ -224,6 +224,11 @@
         "contentType": "form-urlencoded",
         "method": "POST",
         "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
           "response": {
             "response": {
               "fullResponse": true,
@@ -236,7 +241,7 @@
         "url": "http://egress:8080/google-oauth/token"
       },
       "position": [
-        1320,
+        1540,
         0
       ],
       "retryOnFail": true,
@@ -272,7 +277,7 @@
         "options": {}
       },
       "position": [
-        1540,
+        1760,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -297,6 +302,11 @@
         "jsonBody": "={{ JSON.stringify([$('Read figures').first().json].map((f) => ({ values: [[f.day, f.inquiries, f.form, f.email, f.emergency, f.soon, f.routine, f.fallback, f.with_failed_step, f.failures, f.avg_duration_ms]] }))[0]) }}",
         "method": "POST",
         "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
           "response": {
             "response": {
               "fullResponse": true,
@@ -311,7 +321,7 @@
         "url": "=http://egress:8080/google-sheets/v4/spreadsheets/{{ encodeURIComponent($('Read figures').first().json.sheet_id) }}/values/{{ encodeURIComponent($('Read figures').first().json.sheet_range) }}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
       },
       "position": [
-        1760,
+        1980,
         0
       ],
       "retryOnFail": true,
@@ -347,7 +357,7 @@
         "options": {}
       },
       "position": [
-        1980,
+        2200,
         0
       ],
       "type": "n8n-nodes-base.if",
@@ -374,7 +384,7 @@
         "resource": "database"
       },
       "position": [
-        2200,
+        2420,
         0
       ],
       "type": "n8n-nodes-base.postgres",
@@ -405,7 +415,7 @@
         "options": {}
       },
       "position": [
-        1760,
+        1980,
         200
       ],
       "type": "n8n-nodes-base.set",
@@ -435,7 +445,7 @@
         "options": {}
       },
       "position": [
-        2200,
+        2420,
         300
       ],
       "type": "n8n-nodes-base.set",
@@ -489,7 +499,7 @@
         "options": {}
       },
       "position": [
-        2420,
+        2640,
         500
       ],
       "type": "n8n-nodes-base.set",
@@ -516,7 +526,7 @@
         "resource": "database"
       },
       "position": [
-        1980,
+        2200,
         200
       ],
       "type": "n8n-nodes-base.postgres",
@@ -542,7 +552,7 @@
         "resource": "database"
       },
       "position": [
-        2420,
+        2640,
         300
       ],
       "type": "n8n-nodes-base.postgres",
@@ -581,7 +591,7 @@
         "errorMessage": "nightly report failed: token"
       },
       "position": [
-        2200,
+        2420,
         600
       ],
       "type": "n8n-nodes-base.stopAndError",
@@ -594,7 +604,7 @@
         "errorMessage": "nightly report failed: append"
       },
       "position": [
-        2640,
+        2860,
         600
       ],
       "type": "n8n-nodes-base.stopAndError",
@@ -607,11 +617,81 @@
         "errorMessage": "nightly report failed: database"
       },
       "position": [
-        2640,
+        2860,
         700
       ],
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000024",
+      "name": "Assertion signed?",
+      "notes": "A JWT node that fails as a whole, its credential missing or unreadable, hands its input on: no request is sent without an assertion.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-signed",
+              "leftValue": "={{ typeof $json.token === 'string' && $json.token !== '' }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "c4f1a8b2-6d39-4e07-b512-000000000025",
+      "name": "Marked?",
+      "notes": "A Postgres node that fails as a whole hands its input on, here the answer of the sheet: that is a failure, not a quiet end. An update that matches no row still succeeds.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "report-marked",
+              "leftValue": "={{ $json.success === true }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        2640,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
     }
   ],
   "connections": {
@@ -640,6 +720,24 @@
           {
             "index": 0,
             "node": "Keep append failure",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Assertion signed?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Get access token",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Keep token failure",
             "type": "main"
           }
         ]
@@ -756,7 +854,13 @@
     },
     "Mark done": {
       "main": [
-        [],
+        [
+          {
+            "index": 0,
+            "node": "Marked?",
+            "type": "main"
+          }
+        ],
         [
           {
             "index": 0,
@@ -794,6 +898,18 @@
           {
             "index": 0,
             "node": "Stop: token",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Marked?": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Drop the answers",
             "type": "main"
           }
         ]
@@ -858,7 +974,7 @@
         [
           {
             "index": 0,
-            "node": "Get access token",
+            "node": "Assertion signed?",
             "type": "main"
           }
         ],
@@ -896,6 +1012,7 @@
     "executionTimeout": 120,
     "saveDataErrorExecution": "none",
     "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
     "timezone": "UTC"
   }
 }

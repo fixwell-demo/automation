@@ -14,6 +14,8 @@ const WORKFLOW_FILE = new URL('../../workflows/nightly-report.json', import.meta
 export const TEST_COPY_NAME = 'Nightly report (test copy)';
 export const FIRING_INTERVAL_SECONDS = 10;
 const FIRING_TIMEOUT_MS = 30_000;
+// The first firing also waits for the server to apply the publish, 11 to 13 seconds.
+const FIRST_FIRING_TIMEOUT_MS = 60_000;
 const POLL_MS = 500;
 const COPY_PATH = '/tmp/nightly-report-test.json';
 
@@ -46,7 +48,13 @@ async function inN8n(...command: string[]): Promise<string> {
   );
 }
 
-/** Imports and publishes the copy, and resolves once the server has it active. */
+let firstFiringDeadline = 0;
+
+/**
+ * Imports and publishes the copy. The CLI's list of active workflows reads the database, which the
+ * publish has already changed: the running server applies it 11 to 13 seconds later, and so this
+ * resolves before the copy can fire. nextFiring() allows for it.
+ */
 export async function startTestCopy(): Promise<void> {
   const copy = Buffer.from(testCopyOf(readFileSync(WORKFLOW_FILE, 'utf8'))).toString('base64');
   await inN8n('sh', '-c', `printf %s ${copy} | base64 -d > ${COPY_PATH}`);
@@ -58,6 +66,7 @@ export async function startTestCopy(): Promise<void> {
     if (Date.now() >= deadline) throw new Error('the test copy is not active');
     await sleep(POLL_MS);
   }
+  firstFiringDeadline = Date.now() + FIRST_FIRING_TIMEOUT_MS;
 }
 
 async function owner(path: string, method = 'POST'): Promise<void> {
@@ -74,13 +83,19 @@ async function owner(path: string, method = 'POST'): Promise<void> {
 /**
  * Deactivates and deletes the copy, through the running server, so that its schedule is gone when
  * this resolves (the CLI's unpublish is applied some seconds later). n8n deletes only a workflow
- * that is archived.
+ * that is archived. Every step is attempted; the first failure is thrown.
  */
 export async function stopTestCopy(): Promise<void> {
-  await owner(`${REPORT_TEST_WORKFLOW_ID}/deactivate`);
-  await waitForIdle(REPORT_TEST_WORKFLOW_ID);
-  await owner(`${REPORT_TEST_WORKFLOW_ID}/archive`);
-  await owner(REPORT_TEST_WORKFLOW_ID, 'DELETE');
+  const failures: unknown[] = [];
+  for (const step of [
+    () => owner(`${REPORT_TEST_WORKFLOW_ID}/deactivate`),
+    () => waitForIdle(REPORT_TEST_WORKFLOW_ID),
+    () => owner(`${REPORT_TEST_WORKFLOW_ID}/archive`),
+    () => owner(REPORT_TEST_WORKFLOW_ID, 'DELETE'),
+  ]) {
+    await step().catch((error: unknown) => failures.push(error));
+  }
+  if (failures.length > 0) throw failures[0];
 }
 
 export async function activeWorkflows(): Promise<string[]> {
@@ -93,12 +108,13 @@ export async function activeWorkflows(): Promise<string[]> {
  */
 export async function nextFiring(): Promise<void> {
   const today = new Date().toISOString().slice(0, 10);
-  const deadline = Date.now() + FIRING_TIMEOUT_MS;
+  const started = Date.now();
+  const deadline = Math.max(started + FIRING_TIMEOUT_MS, firstFiringDeadline);
   for (;;) {
     const row = (await dailyReports()).find(({ day }) => day === today);
     if (row !== undefined && row.result !== 'pending') return;
     if (Date.now() >= deadline) {
-      throw new Error(`no report after ${String(FIRING_TIMEOUT_MS)} ms`);
+      throw new Error(`no report after ${String(Date.now() - started)} ms`);
     }
     await sleep(POLL_MS);
   }

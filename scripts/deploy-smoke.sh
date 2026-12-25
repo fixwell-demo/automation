@@ -423,7 +423,8 @@ fetch("http://automation:5678/webhook/stale-check", { signal: AbortSignal.timeou
     process.exit(1);
   });'
 
-# The start unpublishes it before the server runs, so it is never served again. It is not deleted.
+# The start unpublishes it, without deleting it. A starting n8n first serves the webhooks it had
+# registered and only then applies the unpublish, so this one can still answer for a moment.
 assert_stale_workflow_is_unpublished() {
   log=$(compose logs --no-color automation 2>&1) || fail 'reading the log of automation failed'
   printf '%s\n' "$log" | grep -qF "unpublished: $stale_id (not in the repository)" ||
@@ -436,12 +437,16 @@ assert_stale_workflow_is_unpublished() {
   all=$(compose exec -T automation n8n list:workflow --onlyId 2>&1) ||
     fail "listing the workflows failed: $all"
   printf '%s\n' "$all" | grep -qxF "$stale_id" || fail 'the stale workflow was removed'
-  answer=$(docker run --rm --name "$probe" --network "$network" --entrypoint node "$image" \
-    -e "$stale_webhook_script" 2>&1) || fail "/webhook/stale-check: $answer"
-  case $answer in
-    '404 '*'is not registered'*) ;;
-    *) fail "/webhook/stale-check still answers: $answer" ;;
-  esac
+  deadline=$(($(date +%s) + 60))
+  while :; do
+    answer=$(docker run --rm --name "$probe" --network "$network" --entrypoint node "$image" \
+      -e "$stale_webhook_script" 2>&1) || true
+    case $answer in
+      '404 '*'is not registered'*) break ;;
+    esac
+    [ "$(date +%s)" -lt "$deadline" ] || fail "/webhook/stale-check still answers after 60s: $answer"
+    sleep 2
+  done
   step 'the restart unpublished it: its webhook is not registered'
 }
 

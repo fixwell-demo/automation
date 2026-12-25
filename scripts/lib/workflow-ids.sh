@@ -88,9 +88,16 @@ $output"
   }
   # The CLI mixes log lines, which have spaces, into the list. An id can have been chosen by hand,
   # so it is not held to the form of the ids n8n makes.
+  # Assumes that n8n 3.7.6 prints one id per line here and nothing else that matches this pattern.
   for stale in $(printf '%s\n' "$output" | grep -E '^[A-Za-z0-9_-]+$' | grep -vxF "$1"); do
     output=$(n8n_cli unpublish:workflow --id="$stale") || {
-      problem="unpublishing $stale failed:
+      reason=''
+      case $output in
+        *"\"$stale\" not found"*)
+          reason=' n8n has no workflow with this id: the list of active workflows may contain a line that is not an id.'
+          ;;
+      esac
+      problem="unpublishing $stale failed:$reason
 $output"
       return 1
     }

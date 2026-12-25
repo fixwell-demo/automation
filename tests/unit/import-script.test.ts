@@ -41,7 +41,7 @@ case "$*" in
     ;;
   'n8n unpublish:workflow --id='*)
     if [ "\${3#--id=}" = "$STUB_UNPUBLISH_FAIL_ID" ]; then
-      echo 'stub: unpublish refused'
+      echo "\${STUB_UNPUBLISH_FAIL_OUTPUT:-stub: unpublish refused}"
       exit 1
     fi
     ;;
@@ -253,6 +253,20 @@ describe('import-workflows.sh', { timeout: 30_000 }, () => {
       expect(result.stderr).toContain('stub: unpublish refused');
       expect(result.stdout).toBe('');
       expect(calls()).toEqual([LIST_IDS, IMPORT, LIST_ACTIVE, unpublish(GONE)]);
+    });
+
+    it('says that a listed line may not be an id when n8n has no such workflow', async () => {
+      const result = await importWorkflows({
+        STUB_ACTIVE: `done\n${FIRST}\n${SECOND}`,
+        STUB_UNPUBLISH_FAIL_ID: 'done',
+        STUB_UNPUBLISH_FAIL_OUTPUT: 'Workflow "done" not found.',
+      });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('unpublishing done failed: n8n has no workflow with this id');
+      expect(result.stderr).toContain('may contain a line that is not an id');
+      expect(result.stderr).toContain('Workflow "done" not found.');
+      expect(calls()).toEqual([LIST_IDS, IMPORT, LIST_ACTIVE, unpublish('done')]);
     });
 
     it('publishes nothing when the active workflows cannot be listed', async () => {

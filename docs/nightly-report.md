@@ -80,6 +80,14 @@ Both requests go through `egress`. Each has a timeout of 10 seconds and is tried
 second later, only when no answer came. An answer with an error status is not retried. Neither
 request follows a redirect: a redirect counts as a failed step.
 
+What counts as an answer depends on what `egress` is. In the local and test stacks it is the mock,
+which n8n calls directly. In the deployment it is the forwarding proxy, which answers 502 itself
+when it cannot reach the service behind it (a DNS failure, a refused or reset connection, a failed
+TLS check), whether that is the real service or the mock. That 502 is an answer with an error
+status, so there is no second try. A second try follows only when n8n hears nothing: the 10
+seconds run out (the proxy would wait 30, so it is n8n that gives up, and the proxy then drops its
+call) or `egress` itself cannot be reached.
+
 The token request is a form:
 
 ```
@@ -168,8 +176,12 @@ The public run log shows a day marked `error` under `google-workspace-apis` as
 `report for <day>` with `failed at <step>`. The failures view (`workflow-error-handling`) shows the same failure with the
 report's own message, for example `nightly report failed: token`.
 
-A failed day keeps its claim and is not retried. A run missed while the server is down is not made
-up: that is n8n's default. In a throwaway n8n 3.7.6, a server that was down at the scheduled time
+In the deployment, a service the proxy cannot reach is among the answers that are not 200. A brief
+connection failure at 23:50 is therefore enough to fail the step on its first try.
+
+A failed day keeps its claim and is not retried: the day stays marked `error`, and unless the
+sheet had already taken the request, its row is never written. A run missed while the server is
+down is not made up: that is n8n's default. In a throwaway n8n 3.7.6, a server that was down at the scheduled time
 and started again 144 seconds later did not run it, while a run 56 seconds late still ran. A
 missed night leaves no row and raises no alert.
 
@@ -194,7 +206,8 @@ or by a restart can leave the day `pending` with no alert (not tried).
   erases that day's outcome and frees its claim. When the server runs the reset is not part of this
   repository.
 - The second try follows a request that got no answer, which the sheet may have taken all the
-  same: the row can then be there twice.
+  same: the row can then be there twice. In the deployment that is mainly the case of the 10
+  seconds running out: dropping the call does not undo what the sheet already received.
 - Not tried: anything against Google, including what it answers for a sheet that is not shared or
   does not exist and how it treats the path; a report through the forwarding proxy; what a workflow
   timeout or a restart in the middle of a report leaves behind.

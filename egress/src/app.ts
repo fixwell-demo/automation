@@ -144,6 +144,9 @@ export function outboundOptions(
   };
 }
 
+/** Nothing is written for this one: it only gives the log its status. */
+const CALLER_GONE: Answer = { status: 499, headers: {}, body: Buffer.alloc(0) };
+
 /** One request out, one answer back. The first outcome wins; later events change nothing. */
 function callUpstream(
   url: URL,
@@ -151,6 +154,7 @@ function callUpstream(
   headers: OutgoingHttpHeaders,
   body: Buffer,
   timeoutMs: number,
+  caller: ServerResponse,
 ): Promise<Answer> {
   return new Promise((resolve) => {
     const transport = url.protocol === 'https:' ? https : http;
@@ -166,6 +170,11 @@ function callUpstream(
     const timer = setTimeout(() => {
       finish(refuse(504, 'upstream_timeout'));
     }, timeoutMs);
+
+    // A caller that gave up may try again: that call must not run next to this one.
+    caller.once('close', () => {
+      finish(CALLER_GONE);
+    });
 
     outbound.on('error', unreachable);
     outbound.on('response', (response) => {
@@ -261,8 +270,11 @@ export function createEgressApp(options: EgressOptions): RequestListener {
       'content-length': body.length,
       'user-agent': 'fixwell-egress',
     };
-    const answer = await callUpstream(base, prefix + route.path, headers, body, timeoutMs);
-    reply(answer, isLive ? 'live' : 'standin');
+    const destination = isLive ? 'live' : 'standin';
+    const path = prefix + route.path;
+    const answer = await callUpstream(base, path, headers, body, timeoutMs, res);
+    if (answer === CALLER_GONE) record(answer, destination);
+    else reply(answer, destination);
   }
 
   return (req, res) => {

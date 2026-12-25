@@ -163,13 +163,16 @@ This has not yet been tried against the real services.
 - A redirect is not followed or passed on: it is answered 502. So are an answer over 4 MiB and a
   host that cannot be reached, a failed TLS check included. With no complete answer within 30
   seconds the answer is 504.
+- The workflows give up sooner than that: after 20 seconds for the Claude call and 10 for the
+  others. When the caller closes its connection, the proxy drops the outside call, so that it does
+  not run on next to a retry. The service may have acted on the request all the same.
 
 ### What it logs
 
 At start, one line with the services that are live. Then one line per request, except the health
 check: the service, the name of the allowed call, where it went (`live` or `standin`, which is the
-mock), the status and the time in milliseconds. A refused call shows `-` in place of what is not
-known. No header, body, path, query string or spreadsheet id is logged.
+mock), the status and the time in milliseconds. The status is 499 when the caller gave up before
+there was an answer. A refused call shows `-` in place of what is not known. No header, body, path, query string or spreadsheet id is logged.
 
 ## Images
 
@@ -201,7 +204,8 @@ A push to `main` runs CI. When all test jobs pass:
 ## Variables on the server
 
 The server keeps them in the `.env` file of the project. A change takes effect at the next
-deploy, except that `reset` reads `.env` each time it runs.
+deploy, for `reset` too: the server installs the Compose file with the values from `.env` already
+filled in.
 
 | Variable                           | What it is                                                                   | How to generate it     |
 | ---------------------------------- | ---------------------------------------------------------------------------- | ---------------------- |
@@ -250,9 +254,9 @@ single quotes: the hash contains `$`, which Compose would otherwise substitute.
 `DB_POSTGRESDB_PASSWORD` or `APP_DB_PASSWORD` is applied at the next deploy, because `db-init` sets
 both at every start. It also creates a missing role or database, so a data volume made before the
 application database existed gets it. This differs from the local stack, where the roles are created
-only with a new volume (see the [README](../README.md#running-it-locally)). `reset` takes
-`APP_DB_PASSWORD` from `.env` when it runs, so deploy right after changing it: until then the reset
-cannot log in.
+only with a new volume (see the [README](../README.md#running-it-locally)). `reset` gets the
+value of the last deploy, so a change to `.env` reaches the database and the reset together, at the
+next one.
 
 `N8N_ENCRYPTION_KEY` and
 `POSTGRES_PASSWORD` must be settled before the first deploy, because even a failed first deploy
@@ -382,9 +386,14 @@ The reset does not clear:
   and fire at 23:50 UTC, while the older mock has no answer prepared for Google: expect a failure
   row and an alert each night (inferred, not tried). Unpublish it in the editor before such a
   rollback.
-- A rollback to an image from before the [forwarding proxy](#outside-calls), after a service has
-  been made live, runs the mock under the name `egress` on the `internal` network. n8n then sends
-  that service's real token to the mock, which keeps request headers in memory behind a control API
-  without authentication that `automation` and `runners` can reach. Before such a rollback, empty
-  `EGRESS_LIVE` and replace the real tokens in `.env` with made-up values. Otherwise accept that the
-  mock holds them, and restart `egress` to empty its memory; later calls fill it again.
+- A rollback to an image from before the [forwarding proxy](#outside-calls), with a real token in
+  `.env` (whether or not its service is in `EGRESS_LIVE`), runs the mock under the name `egress` on
+  the `internal` network. n8n then sends that token to the mock, which keeps request headers in
+  memory behind a control API without authentication that `automation` and `runners` can reach.
+  Before such a rollback, empty `EGRESS_LIVE` and replace the real tokens in `.env` with made-up
+  values. Otherwise accept that the mock holds them, and restart `egress` to empty its memory;
+  later calls fill it again.
+- The server's own restore after a failed deploy is different. It starts the previous version with
+  the values it was deployed with, which are written into its installed Compose file, so it does
+  not pick up tokens added to `.env` since. If real tokens were already there at the previous
+  deploy, and that version still had the mock as `egress`, the mock had them already.

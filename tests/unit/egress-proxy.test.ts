@@ -621,6 +621,44 @@ describe('the log', () => {
   });
 });
 
+describe('a caller that gives up', () => {
+  it('has its outside call dropped and one 499 line in the log', async () => {
+    let dropped: (at: number) => void = () => undefined;
+    const upstreamClosed = new Promise<number>((resolve) => {
+      dropped = resolve;
+    });
+    const real = await upstream((res) => {
+      const late = setTimeout(() => res.writeHead(200).end(), 1000);
+      res.socket?.once('close', () => {
+        clearTimeout(late);
+        dropped(Date.now());
+      });
+    });
+    const lines: string[] = [];
+    const port = await proxy({ realBases: basesAt(real.url), log: (line) => lines.push(line) });
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'POST',
+      path: '/google-sheets/v4/spreadsheets/secretSheetId123/values/A1:append?valueInputOption=RAW',
+      headers: { authorization: 'Bearer secret-token-xyz' },
+      agent: false,
+    });
+    req.on('error', () => undefined);
+    req.end('assertion=secret-assertion-xyz');
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const left = Date.now();
+    req.destroy();
+
+    expect((await upstreamClosed) - left).toBeLessThan(500);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lines.map((line) => line.replace(/ \d+ms$/, ''))).toEqual([
+      'egress google-sheets values-append live 499',
+    ]);
+  });
+});
+
 describe('the destination in the log', () => {
   it('is left out when nothing was called', async () => {
     const lines: string[] = [];

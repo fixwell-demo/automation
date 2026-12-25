@@ -21,18 +21,56 @@ list_ids() {
   done
 }
 
-# The one workflow that not every installation runs: without a mailbox it is imported, but not
-# published, as n8n would show a trigger that cannot connect as active.
+# The workflows that not every installation runs: without its group of variables one is imported,
+# but not published, as n8n would show a trigger that cannot work as active.
 MAILBOX_WORKFLOW_ID=fixwellMailbox001
-# shellcheck disable=SC2034 # used by the scripts that source this file
-MAILBOX_LEFT_OUT='not published: Mailbox intake (no mailbox configured)'
+REPORT_WORKFLOW_ID=fixwellReport0001
 
-# Prints the ids of $1, one per line, that are to be published. $2 is what
-# `build-credentials.cjs --has-mailbox` answered; any other value fails.
-ids_to_publish() {
-  case $2 in
-    yes) printf '%s\n' "$1" ;;
-    no) printf '%s\n' "$1" | { grep -vxF "$MAILBOX_WORKFLOW_ID" || true; } ;;
-    *) return 1 ;;
+# "<id> <group>" of each, the group as build-credentials.cjs names it.
+GATED_WORKFLOWS="$MAILBOX_WORKFLOW_ID mailbox
+$REPORT_WORKFLOW_ID google"
+
+# What the group $1 configures.
+group_subject() {
+  case $1 in
+    mailbox) echo 'a mailbox' ;;
+    google) echo 'a Google sheet' ;;
   esac
+}
+
+left_out_line() {
+  case $1 in
+    mailbox) echo 'not published: Mailbox intake (no mailbox configured)' ;;
+    google) echo 'not published: Nightly report (no Google sheet configured)' ;;
+  esac
+}
+
+# Takes the ids, one per line, and the name of a command that prints "yes" or "no" for a group:
+# whether it is configured. Asks only for the gated workflows among the ids.
+# Sets $published to the ids to publish and $left_out to the lines to print for the others, each
+# ending in a newline. Any other answer: returns 1, with the reason in $unclear.
+# shellcheck disable=SC2034 # the variables are read by the scripts that source this file
+select_published() {
+  published=$1
+  left_out=''
+  unclear=''
+  while read -r id group; do
+    printf '%s\n' "$1" | grep -qxF "$id" || continue
+    # Closed, or the command would read the rest of the list below.
+    answer=$("$2" "$group" </dev/null) || answer=''
+    case $answer in
+      yes) ;;
+      no)
+        published=$(printf '%s\n' "$published" | { grep -vxF "$id" || true; })
+        left_out="$left_out$(left_out_line "$group")
+"
+        ;;
+      *)
+        unclear="could not tell whether $(group_subject "$group") is configured"
+        return 1
+        ;;
+    esac
+  done <<EOF
+$GATED_WORKFLOWS
+EOF
 }

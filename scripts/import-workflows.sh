@@ -43,13 +43,10 @@ ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 [ -n "$ids" ] || fail "no workflow ids were read from the n8n container"
 
 # Asked of the container, whose variables the credentials are made from.
-mailbox=yes
-if printf '%s\n' "$ids" | grep -qxF "$MAILBOX_WORKFLOW_ID"; then
-  mailbox=$(docker compose exec -T n8n node /fixwell/build-credentials.cjs --has-mailbox </dev/null) ||
-    mailbox=''
-fi
-published=$(ids_to_publish "$ids" "$mailbox") ||
-  fail 'could not tell whether a mailbox is configured'
+configured() {
+  docker compose exec -T n8n node /fixwell/build-credentials.cjs --configured "$1" </dev/null
+}
+select_published "$ids" configured || fail "$unclear"
 
 output=$(n8n_cli import:workflow --separate --input=/workflows) ||
   fail "import failed:
@@ -90,4 +87,4 @@ done
 for id in $published; do
   printf 'published %s\n' "$id"
 done
-[ "$published" = "$ids" ] || printf '%s\n' "$MAILBOX_LEFT_OUT"
+printf '%s' "$left_out"

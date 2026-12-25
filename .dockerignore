@@ -6,6 +6,7 @@
 !scripts/n8n/import-credentials-inner.sh
 !scripts/n8n/migrate.cjs
 !scripts/n8n/reset.cjs
+!scripts/n8n/settings.cjs
 !db/migrations/*.sql
 !db/fixtures/*.json
 !mocks/src/*.ts

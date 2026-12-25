@@ -6,11 +6,12 @@ import { beforeAll, describe, expect, inject, it } from 'vitest';
 import { ownerSession } from '../helpers/executions.ts';
 import { CLI_TIMEOUT_MS, compose, runScript, succeeded, type Result } from './env.ts';
 
-const { env, n8nUrl, mocksUrl } = inject('stack');
+const { env, n8nUrl, mocksUrl, googlePublicKey } = inject('stack');
 
 const EXPECTED = [
   ['fixwellCredAppDb01', 'postgres', 'Fixwell app database'],
   ['fixwellCredClaude1', 'anthropicApi', 'Claude API'],
+  ['fixwellCredGoogle1', 'jwtAuth', 'Google service account'],
   ['fixwellCredHmacIn1', 'crypto', 'Website inbound HMAC'],
   ['fixwellCredHmacOp1', 'crypto', 'Ops app outbound HMAC'],
   ['fixwellCredHubspt1', 'hubspotAppToken', 'HubSpot private app'],
@@ -74,7 +75,7 @@ const identity = ({ id, type, name }: Exported): string[] => [id, type, name];
 
 describe('credentials', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
   // Imported once by the global setup.
-  it('holds exactly the seven, each with the value of its variable', async () => {
+  it('holds exactly the eight, each with the value of its variable', async () => {
     const credentials = await exportCredentials();
 
     expect(credentials.map(identity)).toEqual(EXPECTED);
@@ -85,6 +86,14 @@ describe('credentials', { timeout: 4 * CLI_TIMEOUT_MS }, () => {
     }
     const claude = credentials.find((c) => c.id === 'fixwellCredClaude1');
     expect(claude?.data['url']).toBe(sha256('http://egress:8080/anthropic'));
+    const google = credentials.find((c) => c.id === 'fixwellCredGoogle1');
+    const privateKey = Buffer.from(env['GOOGLE_SERVICE_ACCOUNT_KEY_B64'] ?? '', 'base64');
+    expect(google?.data).toMatchObject({
+      keyType: sha256('pemKey'),
+      privateKey: sha256(privateKey.toString('utf8')),
+      publicKey: sha256(googlePublicKey),
+      algorithm: sha256('RS256'),
+    });
     const mailbox = credentials.find((c) => c.id === 'fixwellCredImap001');
     expect(mailbox?.data).toMatchObject({
       user: sha256('intake'),

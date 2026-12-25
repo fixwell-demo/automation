@@ -33,6 +33,7 @@ export interface ProcessedEvent {
 const HEX_AND_DASHES = /^[0-9a-f-]+$/;
 const TABLE_NAME = /^[a-z_]+$/;
 const WORKFLOW_ID = /^[A-Za-z0-9]+$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 function checked(value: string, pattern: RegExp): string {
   if (!pattern.test(value)) throw new Error(`not usable in a query: ${value}`);
@@ -83,6 +84,36 @@ export interface WorkflowFailure {
 /** The failures recorded by the error workflow, oldest first. */
 export function workflowFailures(): Promise<WorkflowFailure[]> {
   return rows<WorkflowFailure>('SELECT * FROM workflow_failures ORDER BY id');
+}
+
+export interface DailyReport {
+  /** YYYY-MM-DD, the UTC day reported. */
+  day: string;
+  at: string;
+  result: string;
+  failed_step: string;
+  inquiries: number | null;
+  duration_ms: number | null;
+}
+
+/** The nightly reports, the oldest day first. */
+export function dailyReports(): Promise<DailyReport[]> {
+  return rows<DailyReport>('SELECT * FROM daily_reports ORDER BY day');
+}
+
+/** Gives the claim on a day back; today's UTC date by default. */
+export async function deleteDailyReport(
+  day: string = new Date().toISOString().slice(0, 10),
+): Promise<void> {
+  await psql('fixwell_app', `DELETE FROM daily_reports WHERE day = '${checked(day, DAY)}'`);
+}
+
+/** The settings written at start, by key. */
+export async function appSettings(): Promise<Record<string, string>> {
+  const settings = await rows<{ key: string; value: string }>(
+    'SELECT key, value FROM app_settings',
+  );
+  return Object.fromEntries(settings.map(({ key, value }) => [key, value]));
 }
 
 type Cell = string | number | boolean | null;

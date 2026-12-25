@@ -50,6 +50,13 @@ services:
       IMAP_USER: ${IMAP_USER:-}
       IMAP_PASSWORD: ${IMAP_PASSWORD:-}
 
+      # The Google sheet of the nightly report: the service account's address and base64-encoded
+      # key, and the sheet id, all three or none. The range has a default.
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: ${GOOGLE_SERVICE_ACCOUNT_EMAIL:-}
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: ${GOOGLE_SERVICE_ACCOUNT_KEY_B64:-}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      GOOGLE_SHEET_RANGE: ${GOOGLE_SHEET_RANGE:-}
+
       # Keeps the variables above, and the encryption key, out of reach of workflows. This is n8n's
       # default, set here so that it cannot change unnoticed.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'

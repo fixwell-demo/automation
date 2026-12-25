@@ -1,0 +1,16 @@
+{
+  "mail": ["tests/integration/mailbox-intake.test.ts", "tests/integration/mail-server.test.ts"],
+  "scheduled": [
+    "tests/integration/nightly-report.test.ts",
+    "tests/integration/error-handler.test.ts",
+    "tests/integration/app-database.test.ts"
+  ],
+  "intake": [
+    "tests/integration/intake-pipeline.test.ts",
+    "tests/integration/intake-gate.test.ts",
+    "tests/integration/runs.test.ts",
+    "tests/integration/credentials.test.ts",
+    "tests/integration/stack.test.ts",
+    "tests/integration/workflows-roundtrip.test.ts"
+  ]
+}

@@ -40,6 +40,10 @@ function stubClient({ failOn, deleted = 0 }: { failOn?: string; deleted?: number
   return { client, calls, texts: () => calls.map((call) => call.text) };
 }
 
+const RECORDS_URL = 'https://app-eu1.hubspot.com/contacts/12345678';
+const RECORDS_KEY = 'hubspot_records_url';
+const DELETE = 'DELETE FROM app_settings WHERE key = ANY($1::text[])';
+
 const UPSERT =
   'INSERT INTO app_settings (key, value) VALUES ($1, $2) ' +
   'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value';
@@ -57,17 +61,27 @@ describe('writeSettings', () => {
       { text: UPSERT, values: [KEYS[0], 'reports@example.com'] },
       { text: UPSERT, values: [KEYS[1], 'invented-sheet'] },
       { text: UPSERT, values: [KEYS[2], 'Daily!A:K'] },
+      { text: DELETE, values: [[RECORDS_KEY]] },
       { text: 'COMMIT', values: undefined },
     ]);
     expect(line).toBe(
       'settings: wrote google_service_account_email, google_sheet_id (14 characters), ' +
-        'google_sheet_range (Daily!A:K)',
+        'google_sheet_range (Daily!A:K)\n' +
+        'settings: no HubSpot records address configured, no key to remove',
     );
   });
 
   it.each([
-    [3, `settings: removed ${KEYS.join(', ')} (no Google sheet configured)`],
-    [0, 'settings: no Google sheet configured, no keys to remove'],
+    [
+      3,
+      `settings: removed ${KEYS.join(', ')} (no Google sheet configured)\n` +
+        'settings: removed hubspot_records_url (no HubSpot records address configured)',
+    ],
+    [
+      0,
+      'settings: no Google sheet configured, no keys to remove\n' +
+        'settings: no HubSpot records address configured, no key to remove',
+    ],
   ])('deletes exactly those keys without the group (%i there)', async (deleted, expected) => {
     const { client, calls } = stubClient({ deleted });
 
@@ -75,7 +89,8 @@ describe('writeSettings', () => {
 
     expect(calls.slice(2)).toEqual([
       { text: 'BEGIN', values: undefined },
-      { text: 'DELETE FROM app_settings WHERE key = ANY($1::text[])', values: [KEYS] },
+      { text: DELETE, values: [KEYS] },
+      { text: DELETE, values: [[RECORDS_KEY]] },
       { text: 'COMMIT', values: undefined },
     ]);
     expect(line).toBe(expected);
@@ -88,6 +103,61 @@ describe('writeSettings', () => {
     const { client, calls } = stubClient();
 
     await expect(writeSettings(client, env)).rejects.toThrow('GOOGLE_SHEET_ID');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    RECORDS_URL,
+    'https://app.hubspot.com/contacts/1',
+    'https://app.hubspot.com/contacts/12345678901234567890',
+  ])('writes the HubSpot records address %s', async (address) => {
+    const { client, calls } = stubClient();
+
+    const line = await writeSettings(client, { HUBSPOT_RECORDS_URL: address });
+
+    expect(calls.slice(2)).toEqual([
+      { text: 'BEGIN', values: undefined },
+      { text: DELETE, values: [KEYS] },
+      { text: UPSERT, values: [RECORDS_KEY, address] },
+      { text: 'COMMIT', values: undefined },
+    ]);
+    expect(line).toBe(
+      'settings: no Google sheet configured, no keys to remove\n' +
+        'settings: wrote hubspot_records_url',
+    );
+  });
+
+  it.each(['', '  '])('removes the HubSpot records address for %j', async (address) => {
+    const { client, calls } = stubClient({ deleted: 1 });
+
+    await writeSettings(client, { HUBSPOT_RECORDS_URL: address });
+
+    expect(calls.slice(-2)).toEqual([
+      { text: DELETE, values: [[RECORDS_KEY]] },
+      { text: 'COMMIT', values: undefined },
+    ]);
+  });
+
+  it.each([
+    'http://app.hubspot.com/contacts/1',
+    'https://app.hubspot.com.evil.example/contacts/1',
+    'https://app.hubspot.com/contacts/1/',
+    'https://app.hubspot.com/contacts/abc',
+    'https://evil.example/contacts/1',
+    'https://app.hubspot.com/contacts/123456789012345678901',
+    'https://app.hubspot.com/contacts/1\n',
+    'https://app.hubspot.com/contacts/1\nhttps://evil.example',
+    ' https://app.hubspot.com/contacts/1',
+  ])('refuses the records address %j without showing it', async (address) => {
+    const { client, calls } = stubClient();
+
+    const error = await writeSettings(client, { HUBSPOT_RECORDS_URL: address }).then(
+      () => undefined,
+      (reason: unknown) => reason as Error,
+    );
+
+    expect(error?.message).toContain('HUBSPOT_RECORDS_URL');
+    expect(error?.message).not.toContain(address.trim());
     expect(calls).toEqual([]);
   });
 

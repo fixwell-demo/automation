@@ -103,6 +103,8 @@ export async function createStack(): Promise<Stack> {
       OPS_APP_HMAC_SECRET: secret(),
       ANTHROPIC_API_KEY: secret(),
       HUBSPOT_ACCESS_TOKEN: secret(),
+      // An invented portal id: the address goes into a button of the alert and is never called.
+      HUBSPOT_RECORDS_URL: 'https://app-eu1.hubspot.com/contacts/12345678',
       SLACK_BOT_TOKEN: secret(),
       APP_DB_PASSWORD: secret(),
       // The local mail server, which is started with this login.

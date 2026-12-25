@@ -119,13 +119,20 @@ const EMAIL_SYSTEM = FORM_SYSTEM.replace(
 interface Outcome {
   classification?: object;
   forwardStatus?: number;
+  /** What "Read records address" hands on. */
+  setting?: Json;
 }
 
 /** Runs the pipeline from "Mask" to "Finish", with the answers of the services given. */
-function pipeline(event: object, { classification, forwardStatus = 200 }: Outcome = {}) {
+function pipeline(
+  event: object,
+  { classification, forwardStatus = 200, setting = {} }: Outcome = {},
+) {
   const { run, give } = execution();
   const masked = run('Mask', { event, started_at: STARTED });
-  const claude = run('Build Claude request', masked);
+  // The Postgres node replaces the item with its row: the next node gets this, not the masked one.
+  const read_setting = give('Read records address', setting);
+  const claude = run('Build Claude request', read_setting);
   const read = run(
     'Read classification',
     classification === undefined
@@ -160,7 +167,7 @@ function pipeline(event: object, { classification, forwardStatus = 200 }: Outcom
   };
   const slack = alert['slack_message'] as {
     text: string;
-    blocks: { type: string; elements?: { text: unknown }[] }[];
+    blocks: { type: string; elements?: { text: unknown; url?: string }[] }[];
   };
   const deal = contact['deal_request'] as { properties: { dealname: string } };
 
@@ -182,6 +189,32 @@ function pipeline(event: object, { classification, forwardStatus = 200 }: Outcom
 }
 
 const model = { service_type: 'plumbing', urgency: 'soon', summary: 'Leaking pipe under a sink.' };
+
+describe('the deal link of the alert', () => {
+  const links = (setting: Json): (string | undefined)[] =>
+    pipeline(formEvent, { setting })
+      .slack.blocks.filter((block) => block.type === 'actions')
+      .flatMap((block) => block.elements ?? [])
+      .map((element) => element.url);
+
+  it('is made of the setting and the deal id', () => {
+    const value = 'https://app-eu1.hubspot.com/contacts/12345678';
+
+    expect(links({ value })).toEqual([undefined, `${value}/record/0-3/22`]);
+  });
+
+  it.each<[string, Json]>([
+    ['no row', {}],
+    ['a failed read', { error: 'unavailable' }],
+    ['a script', { value: 'javascript:alert(1)' }],
+    ['another host', { value: 'https://app.hubspot.com.evil.example/contacts/1' }],
+    ['a trailing slash', { value: 'https://app.hubspot.com/contacts/1/' }],
+    ['a trailing newline', { value: 'https://app.hubspot.com/contacts/1\n' }],
+    ['a list', { value: ['https://app.hubspot.com/contacts/1'] }],
+  ])('is left out with %s', (_name, setting) => {
+    expect(links(setting)).toEqual([undefined]);
+  });
+});
 
 describe('the channel of an inquiry', () => {
   it.each([

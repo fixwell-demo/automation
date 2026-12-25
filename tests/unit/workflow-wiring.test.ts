@@ -13,7 +13,12 @@ interface Node {
   position?: number[];
   onError?: string;
   disabled?: boolean;
-  parameters: { conditions?: { combinator: string; conditions: Condition[] } };
+  alwaysOutputData?: boolean;
+  parameters: {
+    conditions?: { combinator: string; conditions: Condition[] };
+    jsCode?: string;
+    query?: string;
+  };
 }
 
 interface Condition {
@@ -268,6 +273,44 @@ describe('the entry of the mailbox workflow', () => {
     const [condition] = nodeNamed(intake, decision)?.parameters.conditions?.conditions ?? [];
     expect(condition?.leftValue).toBe("={{ $json.channel === 'form' }}");
     expect(condition?.operator).toMatchObject({ type: 'boolean', operation: 'true' });
+  });
+});
+
+describe('the deal link of the alert', () => {
+  const intake = workflow('inquiry-intake');
+  const READ = 'Read records address';
+
+  it('reads the setting behind the join of both entries and before the alert', () => {
+    expect(outputs(intake, 'Mask')).toEqual([[READ]]);
+    expect(outputs(intake, READ)).toEqual([['Build Claude request']]);
+    // No way to the alert but through "Mask".
+    const reached = new Set<string>();
+    const queue = ['Webhook', 'From the mailbox workflow'];
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      if (name === READ || reached.has(name)) continue;
+      reached.add(name);
+      queue.push(...outputs(intake, name).flat());
+    }
+    expect(reached).not.toContain('Build alert');
+  });
+
+  // Without the setting, or without the database, the alert goes out without the button.
+  it('cannot fail the run or end it', () => {
+    expect(nodeNamed(intake, READ)).toMatchObject({
+      type: 'n8n-nodes-base.postgres',
+      alwaysOutputData: true,
+      onError: 'continueRegularOutput',
+      credentials: { postgres: { id: 'fixwellCredAppDb01' } },
+    });
+    expect(nodeNamed(intake, READ)?.parameters.query).toBe(
+      "SELECT value FROM app_settings WHERE key = 'hubspot_records_url'",
+    );
+  });
+
+  it('has no address of its own in the code', () => {
+    expect(nodeNamed(intake, 'Build alert')?.parameters.jsCode).not.toContain(
+      'app.hubspot.com/contacts/0',
+    );
   });
 });
 

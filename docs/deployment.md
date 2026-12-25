@@ -184,6 +184,10 @@ or a flag that cannot be read, `automation` does not start. With the three set, 
 mail server of its own, and a real one has
 [not been tried](mailbox-intake.md#in-the-deployment).
 
+Use a dedicated, empty mailbox. When the workflow is first published, every unread mail under
+2,000,000 bytes already in it is taken and marked read. At most about 20 an hour are processed,
+and the rest are never processed.
+
 ## Testing the deployment locally
 
 ```sh
@@ -195,9 +199,10 @@ It needs Docker with Compose. It builds the image and starts `deploy/compose.yml
 secrets and a network of its own. It waits for the three webhooks, sends a signed inquiry and checks
 that the mock server received the Claude, HubSpot contact, HubSpot deal, Slack and operations app
 requests for it. It checks that the run log lists the run of that inquiry, serves the failures and
-refuses an unknown skill. It runs without a mailbox, and has no check of its own on whether the
-mailbox intake is present or published. It then changes the three application tables, checks that
-`up` did not start `reset`, runs `docker compose run --rm -T reset` and checks that the tables and the run log
+refuses an unknown skill. It runs without a mailbox, and checks that the mailbox workflow is
+imported and not active, that the other four are active and that the start says so. It then changes
+the three application tables, checks that `up` did not start `reset`, runs
+`docker compose run --rm -T reset` and checks that the tables and the run log
 hold the demo rows again, the two email runs also on their own under `inbound-email-imap`. It
 also checks that each database role is refused by the other database,
 that the `n8n` role is not a superuser, the container users, that no port is published and that
@@ -252,6 +257,7 @@ The reset does not clear:
   because the older version has no `reset` service. A left-over intake accepts inquiries and then
   fails, because the `egress` service is gone. Unpublish these workflows by hand in the editor.
 - A rollback to an image without the mailbox intake leaves that workflow as it is in the
-  database. In the deployment today it is not published, and stays so. Had a mailbox been
+  database. Without mailbox variables it is not published, and stays so. Had a mailbox been
   configured, it would stay published and keep marking mail read, while the older inquiry intake
-  has no trigger for its calls, so those mails would be lost. Unpublish it in the editor.
+  has no trigger for its calls, so those mails would be lost; whether that is announced was not tried. Unpublish it in the
+  editor.

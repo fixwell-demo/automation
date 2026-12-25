@@ -48,7 +48,7 @@ than 2,000 (`EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT` in b
 files; pruning runs a little later than that).
 
 The data of a failed execution can contain the request as received: for the intake, the inquiry in
-clear, and for the mailbox intake the mail. The instance owner can see it in the editor, which is
+clear, and for the mailbox intake every mail of the batch. The instance owner can see it in the editor, which is
 not public. Runs started by hand in the editor are saved as well.
 
 ## Reset
@@ -125,6 +125,11 @@ and announced once for the outage, as `Mailbox intake` with an empty execution i
 last node and the message `The trigger node [redacted] failed at runtime`. The public run log
 shows `Mailbox intake: unknown` and `unhandled error in unknown`. A mailbox that cannot be
 reached when the workflow is published raised no alert when tried.
+
+A mail that the mailbox intake cannot record, or cannot hand to the pipeline, fails its execution.
+There is one row for the batch: `Mailbox intake`, the last node `Stop: mail not processed` and the
+message `mail could not be recorded or handed over`. The public run log shows
+`unhandled error in Stop: mail not processed`.
 
 Limits:
 

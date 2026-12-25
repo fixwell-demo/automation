@@ -7,9 +7,10 @@ that looks like an inquiry to the [inquiry intake](inquiry-intake.md), which cla
 Claude, writes a HubSpot contact and deal, posts a Slack alert and records the run. It is built
 and runs in the local and test stacks against a local mail server. The deployment has no mailbox.
 
-1. **`Mail`** (the IMAP trigger) takes every unread mail of `INBOX` and marks it read. That
-   includes mail that was already unread in the mailbox when the workflow was published.
-   Attachments are not downloaded. Several mails can arrive as one execution.
+1. **`Mail`** (the IMAP trigger) takes every unread mail of `INBOX` that is smaller than
+   2,000,000 bytes, and marks it read. That includes mail that was already unread in the mailbox
+   when the workflow was published. Attachments are not downloaded. Up to 20 mails can arrive as
+   one execution. A [larger mail](#size) is never downloaded.
 2. **`Small enough?`** lets a mail through when its plain text and HTML together are at most
    200,000 characters. A larger mail, or one that cannot be checked, goes no further. The content
    of a mail is untrusted and can be of any size, so this check runs in n8n's main process,
@@ -24,20 +25,30 @@ and runs in the local and test stacks against a local mail server. The deploymen
 7. **`Accepted?`** continues only with a mail that was newly recorded.
 8. **`Hand over`** keeps the inquiry and the time the mail reached the workflow.
 9. **`Run the pipeline`** calls the inquiry intake, once for each mail.
+10. **`Stop: mail not processed`** fails the execution when `Record event id` or
+    `Run the pipeline` failed for a mail. It runs after the accepted mails of the batch were handed
+    over.
 
 ## What is taken from a mail
 
-| Part       | Read                                                                           | Used                                                              |
-| ---------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| From       | first 500 characters                                                           | the first address, at most 254 characters, and a name (see below) |
-| Subject    | first 300 characters                                                           | on one line, as the start of the message                          |
-| Plain text | first 20,000 characters                                                        | the text of the message                                           |
-| HTML       | first 40,000 characters, only when there is no plain text                      | reduced to text                                                   |
-| Message-ID | first 300 characters                                                           | the event id                                                      |
-| Headers    | `Auto-Submitted`, `Precedence` and `List-Id`, the first 100 characters of each | to skip automatic and list mail                                   |
+| Part       | Read                                                                           | Used                                      |
+| ---------- | ------------------------------------------------------------------------------ | ----------------------------------------- |
+| From       | first 500 characters                                                           | the sender's address and name (see below) |
+| Subject    | first 300 characters                                                           | on one line, as the start of the message  |
+| Plain text | first 20,000 characters                                                        | the text of the message                   |
+| HTML       | first 40,000 characters, only when there is no plain text                      | reduced to text                           |
+| Message-ID | first 300 characters                                                           | the event id                              |
+| Headers    | `Auto-Submitted`, `Precedence` and `List-Id`, the first 100 characters of each | to skip automatic and list mail           |
 
-The sender's name is the display name of the mail when it looks like a personal name, and
-otherwise the part of the address before the `@`. The pipeline then masks it like any other name.
+The address is the angle-bracket group that ends the first mailbox of `From`, or, without such a
+group, that mailbox as a whole. It must be at most 254 characters and pass the same rule as the
+address of a website inquiry ([step 3 of the intake](inquiry-intake.md#the-steps)).
+
+The name comes from the display name: parts in round or square brackets are dropped,
+`Last, First` is turned round, characters that do not belong to a name are removed and the result
+is cut to 120 characters. So `Dana Reyes (Home)` and `Reyes, Dana` both give `Dana Reyes`. The
+part of the address before the `@` is used instead when nothing usable is left, or when the
+display name holds an `@`. The pipeline then masks the name like any other.
 
 The message is `Subject: <subject>`, an empty line and the text, cut to 2000 characters in all.
 In the text, control characters are removed, white space is collapsed and lines that start with
@@ -51,12 +62,16 @@ ignored.
 
 ## What is skipped
 
-A skipped mail stays in the mailbox, marked as read. It gets no row in the application database,
-no run record, no alert and no entry in the run log.
+A skipped mail gets no row in the application database, no run record, no alert and no entry in
+the run log.
+
+A mail of 2,000,000 bytes or more, for example one with photos, is never downloaded. It stays
+**unread** in the mailbox.
+
+The others stay in the mailbox, marked as read:
 
 - Plain text and HTML together over 200,000 characters.
-- No usable sender address: the first address of `From` is not a plain ASCII address with a
-  domain that ends in letters, or it is longer than 254 characters.
+- No usable sender address: none that passes the [rule above](#what-is-taken-from-a-mail).
 - Automatic and list mail: an `Auto-Submitted` header with any value other than `no`; a
   `Precedence` header of `bulk`, `junk`, `list` or `auto_reply`; a `List-Id` header.
 - A sender whose address before the `@` is `mailer-daemon` or `postmaster`, or starts with
@@ -65,22 +80,31 @@ no run record, no alert and no entry in the run log.
 - A mail that `Parse` cannot read.
 - A Message-ID that was already accepted.
 - A mail over the [hourly cap](#hourly-cap).
-- A mail whose database statement fails.
+
+The rules drop some legitimate mail, by design:
+
+- all mail of a mailbox that sits behind a mailing list or group, as it carries `List-Id`;
+- a mail that has only a subject;
+- a forwarded mail whose lines all begin with `>`.
+
+Junk mail that passes the rules counts towards the hourly cap. It can use the cap up, so that
+legitimate mail in the same hour is dropped.
 
 ## Delivery: at most once
 
 n8n marks a mail as read before the workflow runs. A mail whose processing fails is not fetched
 again. Nothing moves it or marks it unread. These are the known ways to lose one:
 
-| What happens                                                              | Announced                                                                                    |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| the mailbox workflow's execution fails, for example without a task runner | yes, by the [error workflow](runs-and-errors.md#error-workflow); the whole batch can be lost |
-| the database statement of `Record event id` fails                         | no                                                                                           |
-| `Small enough?` cannot check the mail                                     | no                                                                                           |
-| the call to the pipeline is refused or does not start                     | no                                                                                           |
-| the pipeline fails after it started                                       | yes, once, by the pipeline's own error workflow run                                          |
-| the workflow is cancelled by its execution timeout (300 seconds)          | possibly not, see the [error workflow's limits](runs-and-errors.md#error-workflow)           |
-| n8n stops between marking the mail read and finishing the pipeline        | not by these workflows as far as is known; this was not tried                                |
+| What happens                                                                                           | Announced                                                                                    |
+| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| the mailbox workflow's execution fails, for example without a task runner                              | yes, by the [error workflow](runs-and-errors.md#error-workflow); the whole batch can be lost |
+| the database statement of `Record event id` fails                                                      | yes, one failure and one alert for the batch, under `Mailbox intake`                         |
+| the call to the pipeline does not start                                                                | the same; the id is already recorded                                                         |
+| the call to the pipeline is refused because the caller is not listed                                   | not known, see [How the pipeline is called](#how-the-pipeline-is-called)                     |
+| `Small enough?` cannot check the mail                                                                  | no                                                                                           |
+| the pipeline starts and then fails with an error                                                       | yes, once, under `Inquiry intake`                                                            |
+| the mailbox workflow (300 seconds) or the pipeline (180 seconds) is cancelled by its execution timeout | possibly not, see the [error workflow's limits](runs-and-errors.md#error-workflow)           |
+| n8n stops between marking the mail read and finishing the pipeline                                     | not by these workflows as far as is known; this was not tried                                |
 
 A mail over the cap is also marked read and not processed.
 
@@ -92,7 +116,7 @@ old id is accepted again.
 
 ## Hourly cap
 
-At most 20 emails are accepted in an hour. One SQL statement for each mail does the duplicate
+The cap is 20 accepted emails in an hour. One SQL statement for each mail does the duplicate
 check and the count together:
 
 ```sql
@@ -131,18 +155,19 @@ they do not reach the operations app.
 
 ## Privacy
 
-| Destination    | What of a mail it receives                                                                                                    |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Claude         | the redacted message, which starts with the subject line                                                                      |
-| HubSpot        | contact: email, first name and last name in clear; deal: masked name in the deal name, summary and urgency in the description |
-| Slack          | masked name and email, `Phone: not given`, service type, urgency, the model's redacted summary, notes; no subject line        |
-| Run record     | masked name and email, classification, outcome of each step, first eight characters of the event id, duration, `channel`      |
-| Public run log | masked values, see below                                                                                                      |
+| Destination    | What of a mail it receives                                                                                                                                                                                                  |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude         | the redacted message, which starts with the subject line                                                                                                                                                                    |
+| HubSpot        | contact: email, first name and last name in clear; deal: masked name in the deal name, summary and urgency in the description                                                                                               |
+| Slack          | masked name and email, `Phone: not given`, service type, urgency, the model's redacted summary, notes, the event id and deal link in the buttons; no subject line; for a failed execution, an alert to `#automation-alerts` |
+| Run record     | masked name and email, classification, outcome of each step, first eight characters of the event id, duration, `channel`                                                                                                    |
+| Public run log | masked values, see below                                                                                                                                                                                                    |
 
 Redaction removes email addresses, phone-like numbers and the words of the sender's name, as
 described in the [intake's privacy rules](inquiry-intake.md#privacy-rules). It is pattern-based.
-Street addresses and other people's names are sent as written. Words of a name that the workflow
-did not recognise as the sender's name are not removed either, for example in a signature.
+Street addresses and other people's names are sent as written. The words removed are those of the
+name described [above](#what-is-taken-from-a-mail). Words of a name that does not appear in the
+display name are not removed, for example in a signature.
 
 When the classification is a fallback, the deal description holds the start of the redacted
 message, subject line included.
@@ -153,8 +178,9 @@ The run log shows an email run under `skill=inbound-email-imap` as
 skills list email runs too, worded like their other rows
 ([Run log endpoint](runs-and-errors.md#run-log-endpoint)).
 
-A failed execution is stored by n8n with the mail or the inquiry in clear, see
-[n8n's execution history](runs-and-errors.md#n8ns-execution-history).
+n8n stores failed executions. A failed mailbox execution holds the data of the whole batch in
+clear, also of the mails that were processed. A failed pipeline execution holds the inquiry in
+clear. See [n8n's execution history](runs-and-errors.md#n8ns-execution-history).
 
 The sender address of a mail is not verified: anyone can send mail under any address. A mail can
 therefore create a CRM contact for an address its sender does not own, or overwrite the name of an
@@ -164,14 +190,16 @@ existing one. The same holds for the website form.
 
 The inquiry intake has a second trigger, `From the mailbox workflow`, which leads straight to its
 `Mask` step. `Run the pipeline` calls it once for each mail (`mode: each`) and does not wait for
-the result, so a slow or failing mail does not hold the others. It carries on after an error.
-A pipeline that fails is announced once, by its own error workflow run under `Inquiry intake`; the
-mailbox execution itself succeeds.
+the result, so a slow or failing mail does not hold the others. A call that does not start leads
+to `Stop: mail not processed`, which fails the mailbox execution once for the batch. A pipeline
+that started and then fails with an error is announced once, by its own error workflow run under
+`Inquiry intake`, and does not fail the mailbox execution. A pipeline cancelled by its timeout of 180 seconds may not be announced.
 
 The intake accepts calls only from listed workflows: `callerPolicy` is `workflowsFromAList` and
-`callerIds` names the mailbox workflow. A call from another workflow is refused. n8n stores a
-failed `Inquiry intake` execution, but the caller, which does not wait, succeeds and no alert is
-raised.
+`callerIds` names the mailbox workflow. A call from another workflow is refused. In a test with a
+caller that did not wait and had no error output, n8n stored a failed `Inquiry intake` execution,
+the caller succeeded and no alert was raised. This was not tried with a caller that has an error
+output, as the mailbox workflow has.
 
 A called workflow has to be published before its caller. The import publishes in file-name order,
 and `inquiry-intake.json` sorts before `mailbox-intake.json`.
@@ -188,25 +216,32 @@ n8n connects again on its own retry schedule. In the local stack the failure was
 half a minute after the mail server was stopped. A mail was processed 20 seconds after the server
 came back from a short outage, and 59 seconds after one of about three minutes. In n8n 3.7.6 the
 delay between retries grows, up to 4 hours after long outages, and the retries end after about
-three days. Publishing the workflow again made it connect at once when tried.
+three days. The intake then stays off until the workflow is published again, which the deployed
+stack does at every start. Whether a restart of n8n alone revives it is not established.
+Publishing the workflow again made it connect at once when tried.
 
 A mailbox that is unreachable or misconfigured when the workflow is published is different: n8n
 shows the workflow as active, and no alert was raised when this was tried. Only a delivered test
 mail proves that the intake works.
 
-The trigger does not use n8n's "only new emails" tracking (`trackLastMessageId` is `false`). It
-remembers the number of the last message, so a mailbox that was made anew would be ignored and its
-mail silently lost. The workflow asks for unread mail instead and relies on the duplicate check.
-A mail that someone else opens first is therefore never taken.
+The trigger asks for unread mail and does not use n8n's "only new emails" tracking
+(`trackLastMessageId` is `false`). That tracking remembers the number of the last message, so a
+mailbox that was made anew would be ignored. With it off, n8n 3.7.6 clears the stored number only
+when the trigger is activated, and still records and applies it while it stays connected. A
+mailbox that is made anew while the connection heals in place can therefore ignore new mail until
+the trigger is next activated. After a real outage the trigger is activated again and starts
+clean. A mail that someone else opens first is never taken.
 
 ## Size
 
-n8n has no limit on the size of a fetched mail. A very large one is loaded into memory and into
-the execution's data before `Small enough?` drops it. In a local test a mail of about 30 MB
-(41 MB as sent) stopped at that check, with no failure and no run. n8n's memory rose from about
-360 MiB to a peak of 486 MiB in one run and 727 MiB in another, and the execution held about
-31 MB of data, which n8n marked as deleted on success. The deployed n8n container is limited to
-768 MiB. The message size limit of the mailbox provider is what bounds a mail.
+n8n loads every fetched mail of a batch, up to 20, into memory before the workflow starts. A few
+large mails could exhaust the container's memory. The trigger therefore asks the mail server only
+for unread mail smaller than 2,000,000 bytes. A larger mail stays unread in the mailbox and is
+not processed, and nothing reports it.
+
+Up to 20 mails of just under that size are still held at once. The deployed n8n container is
+limited to 768 MiB; whether such a batch fits was not measured. Within a fetched mail,
+`Small enough?` still bounds the text.
 
 ## Configuration
 
@@ -220,8 +255,10 @@ the execution's data before `Small enough?` drops it. In a local test a mail of 
 
 The first three are a group. With none of them set, no credential is made. With only some of them
 set the import fails. A value of blanks only counts as not set. An empty port or flag gives the
-default. A port or flag that cannot be read fails the import, also without a mailbox. The
-credential, "Fixwell mailbox", does not accept invalid certificates.
+default. A port or flag that cannot be read fails the import, also without a mailbox. With
+`IMAP_SECURE` `false`, n8n 3.7.6 does not use STARTTLS either: the password and the mail travel
+in clear. `false` is for the local mail server only. The credential, "Fixwell mailbox", does not
+accept invalid certificates.
 
 ### Locally
 
@@ -244,10 +281,13 @@ The variables are optional there. Without them no mailbox credential is created,
 is imported but not published. The start prints
 `not published: Mailbox intake (no mailbox configured)`.
 
-The deployed stack has no mail server and no mailbox today. `deploy/compose.yml` puts n8n on the
-proxy's network and on the project's own network, and has nothing meant for reaching a mail
-server. Whether an outside one can be reached depends on the server's networks, which are not
-part of this repository; it has not been tried.
+Use a dedicated, empty mailbox. When the workflow is first published, every unread mail under
+2,000,000 bytes already in it is taken and marked read. At most about 20 an hour are processed,
+and the rest are never processed.
+
+`deploy/compose.yml` defines no mail server, and no mailbox is configured. The project's network
+is not declared internal, so Docker by default allows the connection to an outside server; whether
+the server does has not been tried.
 
 Removing the variables later unpublishes the workflow at the next start. The stored credential
 stays in n8n until it is deleted in the editor.
@@ -257,7 +297,8 @@ stays in n8n until it is deleted in the editor.
 - `tests/unit/mailbox-code.test.ts`: the code of `Parse` and the field cuts, run from the workflow
   file.
 - `tests/unit/workflow-wiring.test.ts`: the size check before any Code node, the trigger's
-  settings, the cap statement, the call, the caller id and the publish order.
+  settings and size filter, the cap statement, the call, the stop node, the caller id and the
+  publish order.
 - `tests/unit/intake-code.test.ts`: the pipeline's Code nodes for a form and an email event.
 - `tests/unit/import-script.test.ts` and `tests/unit/start-script.test.ts`: the import and the
   start, with and without a mailbox.
@@ -265,6 +306,8 @@ stays in n8n until it is deleted in the editor.
 - `tests/unit/mail-helper.test.ts`: the builder of test mail.
 - `tests/integration/mail-server.test.ts`: the local mail server takes and lists mail, asks for a
   password and is reached by n8n.
-- `tests/integration/mailbox-intake.test.ts`: processed, duplicate, skipped and failing mail, the
-  public run log, the cap and an outage of the mail server.
-- `npm run deploy:smoke` starts the deployment's Compose file without a mailbox.
+- `tests/integration/mailbox-intake.test.ts`: processed, duplicate, skipped and failing mail, a
+  large mail left unread, an unavailable table, a display name with a bracketed part, the public
+  run log, the cap, also crossed inside one batch, and an outage of the mail server.
+- `npm run deploy:smoke` starts the deployment's Compose file without a mailbox and checks that
+  the mailbox workflow is imported and not active.

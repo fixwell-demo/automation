@@ -26,7 +26,16 @@ case "$1" in
       exit 1
     fi
     ;;
-  list:workflow) printf '%s\\n' "$STUB_ACTIVE" ;;
+  unpublish:workflow)
+    if [ "\${2#--id=}" = "$STUB_UNPUBLISH_FAIL_ID" ]; then
+      echo 'stub: unpublish refused'
+      exit 1
+    fi
+    ;;
+  list:workflow)
+    printf '%s\\n' "$STUB_ACTIVE"
+    exit "$STUB_LIST_EXIT"
+    ;;
   *)
     echo "stub: unexpected n8n command: $*" >&2
     exit 64
@@ -116,6 +125,8 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
         STUB_IMPORT_OUTPUT: 'stub: imported',
         STUB_IMPORT_EXIT: '0',
         STUB_PUBLISH_FAIL_ID: '',
+        STUB_UNPUBLISH_FAIL_ID: '',
+        STUB_LIST_EXIT: '0',
         STUB_HAS_MAILBOX: 'yes',
         STUB_HAS_MAILBOX_EXIT: '0',
         STUB_HAS_GOOGLE: 'yes',
@@ -178,6 +189,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
       'settings',
       IMPORT_CREDENTIALS,
       importCall(),
+      LIST_ACTIVE,
       publish(FIRST),
       publish(SECOND),
       LIST_ACTIVE,
@@ -257,6 +269,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
       'settings',
       IMPORT_CREDENTIALS,
       importCall(),
+      LIST_ACTIVE,
       publish(FIRST),
       publish(SECOND),
     ]);
@@ -278,6 +291,50 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('nameless.json: expected exactly one top-level "id" line');
     expect(calls()).toEqual([]);
+  });
+
+  describe('with a published workflow that is not among the files', () => {
+    const GONE = 'goneWorkflow0003';
+    const unpublish = `n8n unpublish:workflow --id=${GONE}`;
+    const LINE = `unpublished: ${GONE} (not in the repository)\n`;
+    const listed = `Acquiring database migration lock...\n${FIRST}\n${GONE}\n${SECOND}`;
+
+    it('unpublishes it before publishing, says so, and starts the server', async () => {
+      const result = await start({ STUB_ACTIVE: listed });
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: `imported stubCredential01 (stub)\n${LINE}published ${FIRST}\npublished ${SECOND}\n`,
+        stderr: '',
+      });
+      expect(calls().slice(3)).toEqual([
+        importCall(),
+        LIST_ACTIVE,
+        unpublish,
+        publish(FIRST),
+        publish(SECOND),
+        LIST_ACTIVE,
+        'server 0',
+      ]);
+    });
+
+    it('never starts the server when it cannot be unpublished', async () => {
+      const result = await start({ STUB_ACTIVE: listed, STUB_UNPUBLISH_FAIL_ID: GONE });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain(`unpublishing ${GONE} failed`);
+      expect(result.stderr).toContain('stub: unpublish refused');
+      expect(calls().slice(3)).toEqual([importCall(), LIST_ACTIVE, unpublish]);
+    });
+
+    it('never starts the server when the active workflows cannot be listed', async () => {
+      const result = await start({ STUB_LIST_EXIT: '1', STUB_ACTIVE: 'stub: no database' });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('listing the active workflows failed');
+      expect(result.stderr).toContain('stub: no database');
+      expect(calls().slice(3)).toEqual([importCall(), LIST_ACTIVE]);
+    });
   });
 
   describe('with the mailbox workflow', () => {
@@ -308,6 +365,7 @@ describe('deploy/start.sh', { timeout: 30_000 }, () => {
         'settings',
         IMPORT_CREDENTIALS,
         importCall(),
+        LIST_ACTIVE,
         publish(FIRST),
         publish(SECOND),
         LIST_ACTIVE,

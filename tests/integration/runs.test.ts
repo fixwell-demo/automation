@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { beforeAll, beforeEach, describe, expect, inject, it, vi } from 'vitest';
 
 import {
+  clearFormEvents,
   emptyRunLog,
   executionCount,
   insertFailure,
@@ -81,6 +82,9 @@ async function runsOf(skill: string): Promise<Run[]> {
 async function resetData(): Promise<void> {
   succeeded(await runScript(inject('stack').env, 'scripts/reset-data.sh'));
 }
+
+// Inquiries that earlier files sent within the hour would count towards the hourly cap.
+beforeAll(() => clearFormEvents());
 
 // n8n starts serving a published workflow some seconds later: until then the answer is 404.
 beforeAll(async () => {

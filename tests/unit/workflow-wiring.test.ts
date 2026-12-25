@@ -133,6 +133,107 @@ describe('the front of the inquiry intake', () => {
   });
 });
 
+describe('the gate of the inquiry intake', () => {
+  const intake = workflow('inquiry-intake');
+  const CAP = 'Over the cap?';
+
+  const parametersOf = (name: string): Record<string, unknown> =>
+    nodeNamed(intake, name)?.parameters ?? {};
+
+  /** The value of the one strict boolean condition of an If node, for an item. */
+  function condition(name: string, $json: unknown): unknown {
+    const { options, conditions } = nodeNamed(intake, name)?.parameters.conditions as unknown as {
+      options: { typeValidation: string };
+      conditions: Condition[];
+    };
+    expect(options.typeValidation).toBe('strict');
+    expect(conditions).toHaveLength(1);
+    expect(conditions[0]?.operator).toMatchObject({ type: 'boolean', operation: 'true' });
+    const body = /^=\{\{([\s\S]*)\}\}$/.exec(conditions[0]?.leftValue ?? '')?.[1] ?? '';
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the versioned expression
+    return (new Function('$json', `return (${body})`) as (json: unknown) => unknown)($json);
+  }
+
+  /** The node at which an item that leaves "Record event id" by its first output ends up. */
+  function answer(item: unknown): string {
+    let name = 'New event?';
+    while (nodeNamed(intake, name)?.type === 'n8n-nodes-base.if') {
+      const next = outputs(intake, name)[condition(name, item) === true ? 0 : 1];
+      expect(next).toHaveLength(1);
+      name = next?.[0] ?? '';
+    }
+    return name;
+  }
+
+  it('records the id under a cap of 60 an hour, with a constant statement', () => {
+    expect(parametersOf('Record event id')).toEqual({
+      resource: 'database',
+      operation: 'executeQuery',
+      query:
+        "WITH recent AS (SELECT count(*) AS n FROM processed_events WHERE channel = 'form' AND first_seen_at > now() - interval '1 hour'), known AS (SELECT 1 FROM processed_events WHERE event_id = $1), ins AS (INSERT INTO processed_events (event_id) SELECT $1 FROM recent WHERE recent.n < $2 AND NOT EXISTS (SELECT 1 FROM known) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted, EXISTS (SELECT 1 FROM known) AS known, (SELECT n >= $2 FROM recent) AS capped",
+      options: {
+        connectionTimeout: 5,
+        queryReplacement: "={{ [$json.event.id.toLowerCase().replace(/^urn:uuid:/, ''), 60] }}",
+      },
+    });
+  });
+
+  it('asks three questions of the answer, one node after the other', () => {
+    expect(outputs(intake, 'Record event id')).toEqual([['New event?'], ['Respond 503']]);
+    expect(outputs(intake, 'New event?')).toEqual([['Accepted event'], [CAP]]);
+    expect(outputs(intake, CAP)).toEqual([['Respond 429'], ['Known event?']]);
+    expect(outputs(intake, 'Known event?')).toEqual([['Respond 200 duplicate'], ['Respond 503']]);
+    expect(nodeNamed(intake, CAP)?.type).toBe('n8n-nodes-base.if');
+    for (const name of ['Respond 429', 'Respond 200 duplicate', 'Respond 503']) {
+      expect(outputs(intake, name)).toEqual([]);
+    }
+  });
+
+  const row = (inserted: boolean, known: boolean, capped: boolean): object => ({
+    inserted,
+    known,
+    capped,
+  });
+
+  it.each<[string, object, string]>([
+    ['a new event', row(true, false, false), 'Accepted event'],
+    ['a known event', row(false, true, false), 'Respond 200 duplicate'],
+    ['a known event at the cap', row(false, true, true), 'Respond 200 duplicate'],
+    ['a new event at the cap', row(false, false, true), 'Respond 429'],
+    ['the loser of two at the same moment', row(false, false, false), 'Respond 200 duplicate'],
+  ])('answers %s', (_name, item, node) => {
+    expect(answer(item)).toBe(node);
+  });
+
+  // What a Postgres node that failed as a whole hands on, and other shapes without the answer.
+  it.each<[string, object]>([
+    ['its own input', { event: { id: 'x' } }],
+    ['nothing', {}],
+    ['a bare success', { success: true }],
+    ['words for booleans', { inserted: 'false', known: 'false', capped: 'true' }],
+    ['no "known"', { inserted: false, capped: true }],
+    ['no "capped"', { inserted: false, known: true }],
+    ['no "inserted"', { known: false, capped: true }],
+  ])('answers 503 to an item with %s', (_name, item) => {
+    expect(answer(item)).toBe('Respond 503');
+  });
+
+  it('refuses over the cap with a fixed body and says when to come back', () => {
+    expect(nodeNamed(intake, 'Respond 429')).toMatchObject({
+      type: 'n8n-nodes-base.respondToWebhook',
+      typeVersion: 1.5,
+    });
+    expect(parametersOf('Respond 429')).toEqual({
+      respondWith: 'json',
+      responseBody: '{"error":"too_many_inquiries"}',
+      options: {
+        responseCode: 429,
+        responseHeaders: { entries: [{ name: 'Retry-After', value: '600' }] },
+      },
+    });
+  });
+});
+
 describe('the entry of the mailbox workflow', () => {
   const intake = workflow('inquiry-intake');
   const TRIGGER = 'From the mailbox workflow';

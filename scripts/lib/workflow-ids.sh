@@ -74,3 +74,33 @@ select_published() {
 $GATED_WORKFLOWS
 EOF
 }
+
+# Unpublishes every workflow that n8n has published and no workflow file holds: the import leaves
+# such a workflow as it was. A file that is present but not published is not one of them. Takes the
+# ids of the files, one per line; needs n8n_cli. Call it between the import and the publishing.
+# On a failure: returns 1, with the reason in $problem.
+# shellcheck disable=SC2034 # $problem is read by the scripts that source this file
+unpublish_stale() {
+  output=$(n8n_cli list:workflow --active=true --onlyId) || {
+    problem="listing the active workflows failed:
+$output"
+    return 1
+  }
+  # The CLI mixes log lines, which have spaces, into the list. An id can have been chosen by hand,
+  # so it is not held to the form of the ids n8n makes.
+  # Assumes that n8n 3.7.6 prints one id per line here and nothing else that matches this pattern.
+  for stale in $(printf '%s\n' "$output" | grep -E '^[A-Za-z0-9_-]+$' | grep -vxF "$1"); do
+    output=$(n8n_cli unpublish:workflow --id="$stale") || {
+      reason=''
+      case $output in
+        *"\"$stale\" not found"*)
+          reason=' n8n has no workflow with this id: the list of active workflows may contain a line that is not an id.'
+          ;;
+      esac
+      problem="unpublishing $stale failed:$reason
+$output"
+      return 1
+    }
+    printf 'unpublished: %s (not in the repository)\n' "$stale"
+  done
+}

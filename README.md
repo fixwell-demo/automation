@@ -225,9 +225,6 @@ npm run workflows:export
 The export skips archived workflows and lints the directory afterwards. It does not delete
 files, so remove the old file yourself after renaming, deleting or archiving a workflow.
 
-Deleting a workflow file does not retire the workflow in an existing database, because the
-import only adds and publishes. Unpublish or archive it in the editor as well.
-
 ```sh
 npm run workflows:import
 ```
@@ -235,6 +232,10 @@ npm run workflows:import
 The import, also run by `npm run up`, imports every file and publishes it, in file-name order.
 Without a configured mailbox the mailbox intake is imported but not published, and without a
 configured Google sheet the nightly report. The import fails if a workflow it publishes does not become active. Export your editor changes before you run it.
+
+It also unpublishes every published workflow that no file holds, including one made by hand in the
+editor, and prints `unpublished: <id> (not in the repository)` for each. It does not delete it. To
+keep a workflow made in the editor, export it first.
 
 Credentials are never exported and are not stored in the repository.
 `npm run lint:workflows` rejects files with embedded credentials, known token formats,
@@ -249,9 +250,9 @@ scans the whole history with gitleaks.
 `mocks/` holds a small HTTP server without dependencies. It stands in for the external APIs
 the workflows call. It records every request under `/<service>/...`, and you can
 program its responses through `/__control/...`. By default it answers the calls of the
-inquiry intake with success responses. It is part of the local and test stacks, and until real
-accounts exist it also stands in for the external services in the
-[deployment](docs/deployment.md#what-is-real-and-what-is-a-mock-in-the-deployment).
+inquiry intake with success responses. It is part of the local and test stacks. In the deployment it
+answers by default, behind a forwarding proxy, and a service listed in `EGRESS_LIVE`
+[reaches its real host](docs/deployment.md#outside-calls).
 
 ## Security notes
 

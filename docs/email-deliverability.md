@@ -9,25 +9,63 @@ mail and makes no HTTP requests.
 ## The demo's domain
 
 `fixwelldemo.com` is set up with a transactional mail provider, Resend (region Ireland), which
-reports the domain as verified and ready to send. No mail has been sent from it yet and no project
-sends mail yet, so no receiving server's verdict (the SPF, DKIM and DMARC results in a received
-message) has been seen.
+reports the domain as verified and ready to send. No project sends mail yet.
+
+On 2026-12-25 one test message was sent by hand through Resend, from `hello@fixwelldemo.com` to a
+Gmail mailbox of the demo, and the key used for it was removed afterwards. Gmail delivered it to
+the inbox and reported:
+
+| Check | Result | What the authentication results header showed                                 |
+| ----- | ------ | ----------------------------------------------------------------------------- |
+| SPF   | PASS   | `smtp.mailfrom` at `rsend.fixwelldemo.com`, the envelope sender (return path) |
+| DKIM  | PASS   | domain `fixwelldemo.com`, selector `resend`                                   |
+| DMARC | PASS   | `p=QUARANTINE sp=QUARANTINE dis=NONE`, `header.from=fixwelldemo.com`          |
+
+A second DKIM signature, of the provider's own domain, also passed; it is not aligned with
+`fixwelldemo.com` and does not count for DMARC.
+
+This shows that one receiver accepts mail from this domain as authenticated on that date. It says
+nothing about other receivers, about volume or about a sender reputation.
 
 The published records, on 2026-12-25:
 
-| Name                                | Type  | Value                            | Note                                                   |
-| ----------------------------------- | ----- | -------------------------------- | ------------------------------------------------------ |
-| `fixwelldemo.com`                   | TXT   | `v=spf1 -all`                    | the name itself sends no mail                          |
-| `send.fixwelldemo.com`              | CNAME | `send.forge.rmta.net`            | the envelope sender (return path) name, see below      |
-| `rsend.fixwelldemo.com`             | CNAME | `rsend-euw1.forge.rmta.net`      |                                                        |
-| `resend._domainkey.fixwelldemo.com` | TXT   | a DKIM public key, RSA 1024 bits | selector `resend`; the size is the provider's key size |
-| `_dmarc.fixwelldemo.com`            | TXT   | `v=DMARC1; p=quarantine;`        | no `rua`                                               |
+| Name                                | Type  | Value                            | Note                                                            |
+| ----------------------------------- | ----- | -------------------------------- | --------------------------------------------------------------- |
+| `fixwelldemo.com`                   | TXT   | `v=spf1 -all`                    | the name itself sends no mail                                   |
+| `send.fixwelldemo.com`              | CNAME | `send.forge.rmta.net`            | asked for by the provider; no message seen so far used it       |
+| `rsend.fixwelldemo.com`             | CNAME | `rsend-euw1.forge.rmta.net`      | asked for by the provider; envelope sender of the message above |
+| `resend._domainkey.fixwelldemo.com` | TXT   | a DKIM public key, RSA 1024 bits | selector `resend`; the size is the provider's key size          |
+| `_dmarc.fixwelldemo.com`            | TXT   | `v=DMARC1; p=quarantine;`        | no `rua`                                                        |
 
-Through the CNAME, SPF at `send.fixwelldemo.com` resolves to
-`v=spf1 include:_spf.forge.rmta.net ~all`, and an MX exists there for bounces.
+Through its CNAME, SPF at each of the two names resolves to the provider's record, and an MX exists
+there for bounces:
 
-The check, run on 2026-12-25, exited 0 (the DKIM key is shortened here). `--mail-from` takes the
-full name, not the label `send`.
+- `rsend.fixwelldemo.com`: `v=spf1 include:amazonses.com ~all`
+- `send.fixwelldemo.com`: `v=spf1 include:_spf.forge.rmta.net ~all`
+
+The check was run on 2026-12-25 once for each name, because the provider asks for both and
+`--mail-from` takes one (the full name, not the label). Both runs exited 0 (the DKIM key is
+shortened here).
+
+With the envelope sender of the test message:
+
+```sh
+npm run dns:check -- --domain fixwelldemo.com --dkim-selector resend --mail-from rsend.fixwelldemo.com
+```
+
+```text
+check  name                               level  message
+spf    fixwelldemo.com                    pass   hosts that are not listed fail (-all)
+spf    fixwelldemo.com                    pass   0 of 10 DNS lookups used
+spf    rsend.fixwelldemo.com              warn   hosts that are not listed only softfail (~all)  [record: v=spf1 include:amazonses.com ~all]
+spf    rsend.fixwelldemo.com              pass   1 of 10 DNS lookups used
+dkim   resend._domainkey.fixwelldemo.com  warn   the RSA key has 1024 bits and 2048 is recommended  [record: p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC…]
+dmarc  _dmarc.fixwelldemo.com             pass   the policy is p=quarantine
+dmarc  _dmarc.fixwelldemo.com             warn   there is no rua, so no aggregate reports are sent  [record: v=DMARC1; p=quarantine;]
+pass: 4, warn: 3, fail: 0
+```
+
+With the other name, also requiring the provider's include:
 
 ```sh
 npm run dns:check -- --domain fixwelldemo.com --dkim-selector resend \
@@ -47,9 +85,10 @@ dmarc  _dmarc.fixwelldemo.com             warn   there is no rua, so no aggregat
 pass: 5, warn: 3, fail: 0
 ```
 
-The three warnings stay:
+The three warnings of each run stay:
 
-- The softfail (`~all`) is in the provider's own SPF record, which the CNAME points to.
+- The softfail (`~all`) is in the provider's own SPF record, which the CNAME of the checked name
+  points to; this is so for both names.
 - The 1024-bit DKIM key is the provider's key size.
 - There is no `rua` because the demo has no mailbox for reports.
 

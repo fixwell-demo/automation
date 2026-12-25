@@ -71,7 +71,8 @@ the days of the nightly report.
 ## Sending domain records
 
 A script reads a domain's SPF, DKIM and DMARC records from DNS and reports what is missing, broken
-or weak. The demo's domain has these records published; no mail has been sent from it yet.
+or weak. The demo's domain has these records published, and one test message sent by hand from it
+passed SPF, DKIM and DMARC at Gmail; no project sends mail yet.
 [The demo's records, the record template, what is checked and what is not](docs/email-deliverability.md).
 
 ```sh

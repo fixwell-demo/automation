@@ -176,8 +176,8 @@ The public run log shows a day marked `error` under `google-workspace-apis` as
 `report for <day>` with `failed at <step>`. The failures view (`workflow-error-handling`) shows the same failure with the
 report's own message, for example `nightly report failed: token`.
 
-In the deployment, a service the proxy cannot reach is among the answers that are not 200. A brief
-connection failure at 23:50 is therefore enough to fail the step on its first try.
+In the deployment, a service the proxy cannot reach is among the answers that are not 200. A refused
+or reset connection at 23:50 is therefore enough to fail the step on its first try.
 
 A failed day keeps its claim and is not retried: the day stays marked `error`, and unless the
 sheet had already taken the request, its row is never written. A run missed while the server is

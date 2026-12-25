@@ -171,8 +171,8 @@ This has not yet been tried against the real services.
 
 At start, one line with the services that are live. Then one line per request, except the health
 check: the service, the name of the allowed call, where it went (`live` or `standin`, which is the
-mock), the status and the time in milliseconds. The status is 499 when the caller gave up before
-there was an answer. A refused call shows `-` in place of what is not known. No header, body, path, query string or spreadsheet id is logged.
+mock), the status and the time in milliseconds. The status is 499 when the caller gave up while
+the outside call was under way. A refused call shows `-` in place of what is not known. No header, body, path, query string or spreadsheet id is logged.
 
 ## Images
 

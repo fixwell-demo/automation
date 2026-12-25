@@ -98,3 +98,27 @@ describe('the check of the run log after a deploy', () => {
     expect(step).toMatch(/if \[ "\$SECONDS" -ge "\$deadline" \]; then\n[^\n]*\n\s+exit 1\n\s+fi\n/);
   });
 });
+
+describe('the smoke test of the deployed image without a mailbox', () => {
+  const smoke = read('scripts/deploy-smoke.sh');
+  const NAME = 'assert_mailbox_workflow_is_left_unpublished';
+  const body = new RegExp(`^${NAME}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, 'm').exec(smoke)?.[0];
+
+  it('runs the check', () => {
+    expect(smoke).toMatch(new RegExp(`^${NAME}$`, 'm'));
+  });
+
+  it('wants the workflow imported, not active, and the others active', () => {
+    expect(body).toContain('n8n list:workflow --onlyId');
+    expect(body).toContain('n8n list:workflow --active=true --onlyId');
+    expect(body).toContain('fixwellMailbox001');
+    for (const id of ['Errors0001', 'Health0001', 'Intake0001', 'Runs000001']) {
+      expect(body).toContain(`fixwell${id}`);
+    }
+  });
+
+  it('wants both lines of the start', () => {
+    expect(body).toContain("'not published: Mailbox intake (no mailbox configured)'");
+    expect(body).toContain("'left out fixwellCredImap001 (imap)'");
+  });
+});

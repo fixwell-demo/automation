@@ -322,6 +322,30 @@ assert_intake_reaches_the_mock() {
   step 'the mock received its Claude, HubSpot, Slack and ops app requests'
 }
 
+# The deployment has no mailbox: the mailbox workflow is imported, but not published, and the start
+# says so.
+assert_mailbox_workflow_is_left_unpublished() {
+  all=$(compose exec -T automation n8n list:workflow --onlyId 2>&1) ||
+    fail "listing the workflows failed: $all"
+  printf '%s\n' "$all" | grep -qxF fixwellMailbox001 || fail 'the mailbox workflow is not in n8n'
+  active=$(compose exec -T automation n8n list:workflow --active=true --onlyId 2>&1) ||
+    fail "listing the active workflows failed: $active"
+  if printf '%s\n' "$active" | grep -qxF fixwellMailbox001; then
+    fail 'the mailbox workflow is active without a mailbox'
+  fi
+  # Not "id": that holds the id of the inquiry, which the later checks look for.
+  for workflow in fixwellErrors0001 fixwellHealth0001 fixwellIntake0001 fixwellRuns000001; do
+    printf '%s\n' "$active" | grep -qxF "$workflow" || fail "$workflow is not active"
+  done
+  log=$(compose logs --no-color automation 2>&1) || fail 'reading the log of automation failed'
+  for line in \
+    'not published: Mailbox intake (no mailbox configured)' \
+    'left out fixwellCredImap001 (imap)'; do
+    printf '%s\n' "$log" | grep -qF "$line" || fail "the start did not print: $line"
+  done
+  step 'the mailbox workflow is imported and not published'
+}
+
 # /webhook/ is routed publicly but matches no webhook: it must answer 404, without the editor page.
 # shellcheck disable=SC2016 # JavaScript, not shell variables
 bare_path_script='
@@ -489,6 +513,7 @@ step 'first start'
 up
 wait_for_webhooks
 assert_intake_reaches_the_mock
+assert_mailbox_workflow_is_left_unpublished
 get /healthz/readiness >/dev/null || fail '/healthz/readiness is not 200'
 step '/healthz/readiness is 200'
 assert_no_page_on_bare_webhook_path

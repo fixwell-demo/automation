@@ -115,19 +115,23 @@ function mailboxData(env) {
 
 const decodeKey = (value) => Buffer.from(value.trim(), 'base64').toString('utf8');
 
+const MIN_KEY_BITS = 2048;
+
 /** The decoded key and the public key that belongs to it. No error of it may name the key. */
 function keyPair(value) {
   const privateKey = decodeKey(value);
   try {
     const key = createPrivateKey(privateKey);
-    // The credential signs with RS256.
+    // The credential signs with RS256, and n8n's signing library refuses a key under 2048 bits.
     if (key.asymmetricKeyType !== 'rsa') throw new Error('not RSA');
+    if (key.asymmetricKeyDetails.modulusLength < MIN_KEY_BITS) throw new Error('too short');
     const publicKey = createPublicKey(key).export({ type: 'spki', format: 'pem' });
     return { privateKey, publicKey };
   } catch {
     // Without the cause: it may quote the input.
     throw new Error(
-      'GOOGLE_SERVICE_ACCOUNT_KEY_B64 is not a base64-encoded RSA private key in PEM form',
+      'GOOGLE_SERVICE_ACCOUNT_KEY_B64 is not a base64-encoded RSA private key in PEM form ' +
+        `of at least ${MIN_KEY_BITS} bits`,
     );
   }
 }
@@ -166,8 +170,8 @@ function googleData(env) {
   return { keyType: 'pemKey', privateKey, publicKey, algorithm: 'RS256' };
 }
 
-// Every line of the key and of its encoded form, as well as the whole of each: output that wraps,
-// quotes or cuts the key must not show a piece of it.
+// What is masked: the base64 value as given (and its long parts, if it holds white space), the
+// decoded key and every whole line of it. A piece cut or wrapped in another way is not recognised.
 function keyForms(value) {
   if (!value) return [];
   const decoded = decodeKey(value);

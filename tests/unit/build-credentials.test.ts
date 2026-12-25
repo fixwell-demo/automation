@@ -61,6 +61,12 @@ const keyPair = generateKeyPairSync('rsa', {
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 });
 const base64 = (text: string): string => Buffer.from(text).toString('base64');
+const rsaKey = (modulusLength: number): string =>
+  generateKeyPairSync('rsa', {
+    modulusLength,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  }).privateKey;
 
 const GOOGLE = {
   GOOGLE_SERVICE_ACCOUNT_EMAIL: 'reports@example.com',
@@ -547,5 +553,46 @@ describe('the optional groups', () => {
         workflow: 'fixwellReport0001',
       },
     ]);
+  });
+});
+
+// n8n signs through a library that refuses a shorter RS256 key, at night, long after the start.
+describe('the size of the service account key', () => {
+  const withKey = (modulusLength: number) => ({
+    ...ENV,
+    ...GOOGLE,
+    GOOGLE_SERVICE_ACCOUNT_KEY_B64: base64(rsaKey(modulusLength)),
+  });
+
+  it('refuses 1024 bits, naming the minimum and not the key', () => {
+    expect(() => buildCredentials(withKey(1024))).toThrow(
+      'GOOGLE_SERVICE_ACCOUNT_KEY_B64 is not a base64-encoded RSA private key in PEM form of at least 2048 bits',
+    );
+  });
+
+  it('takes 2048 bits', () => {
+    expect(buildCredentials(withKey(2048)).map(({ id }) => id)).toContain('fixwellCredGoogle1');
+  });
+});
+
+// Two files hold the ids of the workflows that only a configured installation publishes.
+describe('the gated workflows', () => {
+  it('are the same for the shell scripts and for the credential builder', () => {
+    const inShell = execFileSync(
+      'sh',
+      ['-c', '. scripts/lib/workflow-ids.sh && printf "%s\\n" "$GATED_WORKFLOWS"'],
+      { cwd: resolve(import.meta.dirname, '../..'), encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter(Boolean);
+    const inBuilder = OPTIONAL_GROUPS.map(({ name, workflow }) => `${workflow} ${name}`);
+
+    expect(
+      {
+        missingFromWorkflowIdsSh: inBuilder.filter((entry) => !inShell.includes(entry)),
+        missingFromBuildCredentialsCjs: inShell.filter((entry) => !inBuilder.includes(entry)),
+      },
+      'scripts/lib/workflow-ids.sh and scripts/n8n/build-credentials.cjs differ ("<id> <group>")',
+    ).toEqual({ missingFromWorkflowIdsSh: [], missingFromBuildCredentialsCjs: [] });
   });
 });

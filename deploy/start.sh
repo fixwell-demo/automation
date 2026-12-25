@@ -1,9 +1,10 @@
 #!/bin/sh
-# Entrypoint of the deployed image: migrates the application database, creates the credentials
-# from the environment, imports and publishes the workflows baked into it, then replaces itself
-# with the n8n server, so nothing answers before all of it is in place. The CLI commands work on a
-# database the server has never started on, and a publish made while n8n is stopped is applied when
-# it starts.
+# Entrypoint of the deployed image: migrates the application database, writes the settings and
+# creates the credentials from the environment, imports and publishes the workflows baked into it
+# and unpublishes any other, then replaces itself with the n8n server, so nothing answers before
+# all of it is in place. The CLI commands work on a database the server has never started on, and a
+# publish or unpublish made while n8n is stopped is applied when it starts: an unpublished webhook
+# can still answer for a moment then.
 #
 # Exits 78 when a required variable is empty. No value is ever printed.
 # FIXWELL_WORKFLOWS_DIR and FIXWELL_SERVER exist for the tests only.
@@ -51,16 +52,17 @@ listing=$(list_ids "$workflows") || fail "could not read the workflow ids from $
 ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 [ -n "$ids" ] || fail "no workflow ids were read from $workflows"
 
-mailbox=yes
-if printf '%s\n' "$ids" | grep -qxF "$MAILBOX_WORKFLOW_ID"; then
-  mailbox=$(node "$(dirname -- "$0")/build-credentials.cjs" --has-mailbox </dev/null) || mailbox=''
-fi
-published=$(ids_to_publish "$ids" "$mailbox") ||
-  fail 'could not tell whether a mailbox is configured'
+configured() {
+  node "$(dirname -- "$0")/build-credentials.cjs" --configured "$1" </dev/null
+}
+select_published "$ids" configured || fail "$unclear"
 
 # The script waits for Postgres to accept the application role.
 node "$(dirname -- "$0")/migrate.cjs" </dev/null ||
   fail 'migrating the application database failed'
+# Needs the tables of the migrations.
+node "$(dirname -- "$0")/settings.cjs" </dev/null ||
+  fail 'writing the settings failed'
 
 # Before the workflows: n8n refuses to publish a workflow whose credentials do not exist. The
 # script is the one the local stack runs; it masks the values in what it prints.
@@ -78,7 +80,9 @@ output=$(n8n_cli import:workflow --separate --input="$workflows") ||
   fail "import failed:
 $output"
 
-# Import leaves every workflow unpublished.
+unpublish_stale "$ids" || fail "$problem"
+
+# Import leaves every workflow in the files unpublished.
 for id in $published; do
   output=$(n8n_cli publish:workflow --id="$id") ||
     fail "publishing $id failed:
@@ -99,7 +103,7 @@ done
 for id in $published; do
   printf 'published %s\n' "$id"
 done
-[ "$published" = "$ids" ] || printf '%s\n' "$MAILBOX_LEFT_OUT"
+printf '%s' "$left_out"
 
 # The entrypoint of the base image; without arguments it starts the server.
 exec "${FIXWELL_SERVER:-/docker-entrypoint.sh}" "$@"

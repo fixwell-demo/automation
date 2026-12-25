@@ -27,7 +27,7 @@
       "notes": "When the task runner does not take the task, n8n passes the input on instead of using the error output. The next node tells that apart by the missing marker field and answers 503.",
       "onError": "continueErrorOutput",
       "parameters": {
-        "jsCode": "// Only \"skill\" is read, and it chooses one of the fixed statements: nothing of the request goes\n// into SQL. A repeated parameter arrives as a list, which is not a slug.\nconst SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;\nconst INTAKE_SKILLS = ['n8n-ai-inquiry-triage', 'hubspot-crm-integration', 'slack-integration'];\nconst EMAIL_SKILL = 'inbound-email-imap';\nconst FAILURE_SKILL = 'workflow-error-handling';\n\nconst skill = $input.first().json.query?.skill;\nif (typeof skill !== 'string' || skill.length > 64 || !SLUG.test(skill)) {\n  return [{ json: { route: 'invalid' } }];\n}\nif (skill === FAILURE_SKILL) return [{ json: { route: 'failures', skill } }];\nif (skill === EMAIL_SKILL) return [{ json: { route: 'email', skill } }];\nif (INTAKE_SKILLS.includes(skill)) return [{ json: { route: 'intake', skill } }];\nreturn [{ json: { route: 'unknown' } }];\n"
+        "jsCode": "// Only \"skill\" is read, and it chooses one of the fixed statements: nothing of the request goes\n// into SQL. A repeated parameter arrives as a list, which is not a slug.\nconst SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;\nconst INTAKE_SKILLS = ['n8n-ai-inquiry-triage', 'hubspot-crm-integration', 'slack-integration'];\nconst EMAIL_SKILL = 'inbound-email-imap';\nconst FAILURE_SKILL = 'workflow-error-handling';\nconst REPORT_SKILL = 'google-workspace-apis';\n\nconst skill = $input.first().json.query?.skill;\nif (typeof skill !== 'string' || skill.length > 64 || !SLUG.test(skill)) {\n  return [{ json: { route: 'invalid' } }];\n}\nif (skill === FAILURE_SKILL) return [{ json: { route: 'failures', skill } }];\nif (skill === EMAIL_SKILL) return [{ json: { route: 'email', skill } }];\nif (skill === REPORT_SKILL) return [{ json: { route: 'report', skill } }];\nif (INTAKE_SKILLS.includes(skill)) return [{ json: { route: 'intake', skill } }];\nreturn [{ json: { route: 'unknown' } }];\n"
       },
       "position": [
         440,
@@ -154,6 +154,28 @@
                   "version": 2
                 }
               }
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "route-report",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "report"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              }
             }
           ]
         }
@@ -246,7 +268,7 @@
       "notes": "When the task runner does not take the task, n8n passes the input on instead of using the error output. The next node tells that apart by the missing marker field and answers 503.",
       "onError": "continueErrorOutput",
       "parameters": {
-        "jsCode": "// The answer is public: only the columns named here are read from a row.\nconst MAX_LENGTH = 500;\n// The only stored failure message that is shown as it is: the intake's own, which names its steps.\nconst OWN_FAILURE = /^intake completed with failures: [a-z_]+(, [a-z_]+)*$/;\n// The whole value has to have the shape the intake's \"Mask\" node gives it.\nconst MASKED_EMAIL = /^.\\*\\*\\*@[^\\s@]+$/u;\nconst MASKED_NAME = /^(\\[hidden\\]|\\p{L}\\*\\*\\*|\\p{L}[\\p{L}\\p{M}'\\u2019\\u2010\\u2011-]*\\.?( \\p{L}\\.)?)$/u;\n// The visitor chooses the domain of an address, so only the one of the demo data is shown.\nconst SHOWN_DOMAIN = '@example.com';\n\nconst { skill } = $('Check skill').first().json;\nconst { rows } = $input.first().json;\n// A query that could not start passes its input on instead of a result.\nif (!Array.isArray(rows)) return [{ json: { available: false } }];\n\nconst cut = (text) => [...text].slice(0, MAX_LENGTH).join('');\nconst outcome = (ok) => (ok === true ? 'ok' : 'failed');\n\nconst publicEmail = (email) =>\n  email.endsWith(SHOWN_DOMAIN) ? email : `${[...email][0]}***@***`;\n\nconst posted = (row) => `alert ${row.slack_ok === true ? 'posted' : 'failed'}`;\nconst classified = (row) =>\n  `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`;\nconst synced = (row) =>\n  `contact ${outcome(row.contact_ok)}, deal ${row.deal_ok === null ? 'skipped' : outcome(row.deal_ok)}`;\n\nconst outputs = {\n  'n8n-ai-inquiry-triage': classified,\n  'hubspot-crm-integration': synced,\n  'slack-integration': posted,\n  'inbound-email-imap': (row) => `${classified(row)}; ${synced(row)}; ${posted(row)}`,\n};\n\nconst intakeRun = (row) => ({\n  at: row.at,\n  // The rows of the email skill are all emails: the channel is said instead of the trade.\n  input: cut(\n    `${skill === 'inbound-email-imap' ? 'email' : row.service_type} inquiry from ${row.masked_name} (${publicEmail(row.masked_email)})`,\n  ),\n  output: cut(outputs[skill](row)),\n  duration_ms: row.duration_ms,\n  result: row.result,\n});\n\nconst failureRun = (row) => ({\n  at: row.at,\n  input: cut(`${row.workflow_name}: ${row.last_node}`),\n  output: cut(OWN_FAILURE.test(row.message) ? row.message : `unhandled error in ${row.last_node}`),\n  duration_ms: 0,\n  result: 'error',\n});\n\n// A second guard behind the intake's masking: a row that does not look masked is not published.\nconst looksMasked = (row) =>\n  MASKED_EMAIL.test(row.masked_email) && MASKED_NAME.test(row.masked_name);\n\nconst runs =\n  skill === 'workflow-error-handling'\n    ? rows.map(failureRun)\n    : rows.filter(looksMasked).map(intakeRun);\n\nreturn [{ json: { available: true, body: { skill, runs } } }];\n"
+        "jsCode": "// The answer is public: only the columns named here are read from a row.\nconst MAX_LENGTH = 500;\n// The only stored failure messages that are shown as they are: the intake's own, which names its\n// steps, and the three fixed ones of the nightly report.\nconst OWN_FAILURE = /^intake completed with failures: [a-z_]+(, [a-z_]+)*$/;\nconst REPORT_FAILURE = /^nightly report failed: (token|append|database)$/;\n// The whole value has to have the shape the intake's \"Mask\" node gives it.\nconst MASKED_EMAIL = /^.\\*\\*\\*@[^\\s@]+$/u;\nconst MASKED_NAME = /^(\\[hidden\\]|\\p{L}\\*\\*\\*|\\p{L}[\\p{L}\\p{M}'\\u2019\\u2010\\u2011-]*\\.?( \\p{L}\\.)?)$/u;\n// The visitor chooses the domain of an address, so only the one of the demo data is shown.\nconst SHOWN_DOMAIN = '@example.com';\n\nconst { skill } = $('Check skill').first().json;\nconst { rows } = $input.first().json;\n// A query that could not start passes its input on instead of a result.\nif (!Array.isArray(rows)) return [{ json: { available: false } }];\n\nconst cut = (text) => [...text].slice(0, MAX_LENGTH).join('');\nconst outcome = (ok) => (ok === true ? 'ok' : 'failed');\n\nconst publicEmail = (email) =>\n  email.endsWith(SHOWN_DOMAIN) ? email : `${[...email][0]}***@***`;\n\nconst posted = (row) => `alert ${row.slack_ok === true ? 'posted' : 'failed'}`;\nconst classified = (row) =>\n  `classified ${row.service_type}, ${row.urgency} (${row.classification_source})`;\nconst synced = (row) =>\n  `contact ${outcome(row.contact_ok)}, deal ${row.deal_ok === null ? 'skipped' : outcome(row.deal_ok)}`;\n\nconst outputs = {\n  'n8n-ai-inquiry-triage': classified,\n  'hubspot-crm-integration': synced,\n  'slack-integration': posted,\n  'inbound-email-imap': (row) => `${classified(row)}; ${synced(row)}; ${posted(row)}`,\n};\n\nconst intakeRun = (row) => ({\n  at: row.at,\n  // The rows of the email skill are all emails: the channel is said instead of the trade.\n  input: cut(\n    `${skill === 'inbound-email-imap' ? 'email' : row.service_type} inquiry from ${row.masked_name} (${publicEmail(row.masked_email)})`,\n  ),\n  output: cut(outputs[skill](row)),\n  duration_ms: row.duration_ms,\n  result: row.result,\n});\n\nconst failureRun = (row) => ({\n  at: row.at,\n  input: cut(`${row.workflow_name}: ${row.last_node}`),\n  output: cut(\n    OWN_FAILURE.test(row.message) || REPORT_FAILURE.test(row.message)\n      ? row.message\n      : `unhandled error in ${row.last_node}`,\n  ),\n  duration_ms: 0,\n  result: 'error',\n});\n\n// Figures of a day, and the step that failed only when it is one the report writes.\nconst REPORT_STEPS = ['token', 'append', 'database'];\nconst reportRun = (row) => ({\n  at: row.at,\n  // A day that failed has no count.\n  input: cut(\n    Number.isInteger(row.inquiries)\n      ? `report for ${row.day}: ${row.inquiries} inquiries`\n      : `report for ${row.day}`,\n  ),\n  output:\n    row.result === 'ok'\n      ? 'row appended to the sheet'\n      : REPORT_STEPS.includes(row.failed_step)\n        ? `failed at ${row.failed_step}`\n        : 'failed',\n  duration_ms: row.duration_ms,\n  result: row.result,\n});\n\n// A second guard behind the intake's masking: a row that does not look masked is not published.\nconst looksMasked = (row) =>\n  MASKED_EMAIL.test(row.masked_email) && MASKED_NAME.test(row.masked_name);\n\n// The rows of these two tables hold nothing to mask.\nconst formats = { 'workflow-error-handling': failureRun, 'google-workspace-apis': reportRun };\nconst runs = Object.hasOwn(formats, skill)\n  ? rows.map(formats[skill])\n  : rows.filter(looksMasked).map(intakeRun);\n\nreturn [{ json: { available: true, body: { skill, runs } } }];\n"
       },
       "position": [
         1100,
@@ -428,6 +450,31 @@
       ],
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4
+    },
+    {
+      "credentials": {
+        "postgres": {
+          "id": "fixwellCredAppDb01",
+          "name": "Fixwell app database"
+        }
+      },
+      "id": "b7d2e9a4-3c18-4f65-9a7b-000000000014",
+      "name": "Read reports",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {
+          "connectionTimeout": 5
+        },
+        "query": "SELECT coalesce(json_agg(json_build_object('at', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'day', to_char(day, 'YYYY-MM-DD'), 'result', result, 'failed_step', failed_step, 'inquiries', inquiries, 'duration_ms', duration_ms) ORDER BY at DESC, day DESC), '[]'::json) AS rows FROM (SELECT * FROM daily_reports WHERE result IN ('ok', 'error') ORDER BY at DESC, day DESC LIMIT 50) AS latest",
+        "resource": "database"
+      },
+      "position": [
+        880,
+        -600
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9
     }
   ],
   "connections": {
@@ -532,6 +579,24 @@
         ]
       ]
     },
+    "Read reports": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Format",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond 503",
+            "type": "main"
+          }
+        ]
+      ]
+    },
     "Route": {
       "main": [
         [
@@ -566,6 +631,13 @@
           {
             "index": 0,
             "node": "Read email runs",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Read reports",
             "type": "main"
           }
         ],

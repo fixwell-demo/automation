@@ -1,0 +1,30 @@
+[
+  {
+    "minutes_ago": 1440,
+    "result": "ok",
+    "failed_step": "",
+    "inquiries": 11,
+    "duration_ms": 1240
+  },
+  {
+    "minutes_ago": 2880,
+    "result": "ok",
+    "failed_step": "",
+    "inquiries": 8,
+    "duration_ms": 1105
+  },
+  {
+    "minutes_ago": 4320,
+    "result": "error",
+    "failed_step": "append",
+    "inquiries": null,
+    "duration_ms": 10480
+  },
+  {
+    "minutes_ago": 5760,
+    "result": "ok",
+    "failed_step": "",
+    "inquiries": 14,
+    "duration_ms": 1372
+  }
+]

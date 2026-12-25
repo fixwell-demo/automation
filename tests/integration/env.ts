@@ -1,6 +1,6 @@
 // The throwaway Compose stack of the integration tests: its environment and how to drive it.
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -35,6 +35,8 @@ export interface Stack {
   mailApiUrl: string;
   ownerEmail: string;
   ownerPassword: string;
+  /** PEM. Verifies what the Google service account of the stack signs. */
+  googlePublicKey: string;
 }
 
 declare module 'vitest' {
@@ -58,6 +60,7 @@ const SECRET_VARIABLES = [
   'SLACK_BOT_TOKEN',
   'APP_DB_PASSWORD',
   'IMAP_PASSWORD',
+  'GOOGLE_SERVICE_ACCOUNT_KEY_B64',
 ];
 
 /** Masks the secrets of `env`, and any `others`, in text that may end up in the test output. */
@@ -72,6 +75,11 @@ export function redact(text: string, env: NodeJS.ProcessEnv, others: string[] = 
 export async function createStack(): Promise<Stack> {
   const ownerEmail = 'owner@example.com';
   const ownerPassword = secret();
+  const google = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
   return {
     env: {
       COMPOSE_PROJECT_NAME: 'fixwell-automation-test',
@@ -103,12 +111,19 @@ export async function createStack(): Promise<Stack> {
       IMAP_SECURE: 'false',
       IMAP_USER,
       IMAP_PASSWORD: secret(),
+      // An invented service account and sheet: the mock server answers.
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: 'fixwell-reports@example.com',
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: Buffer.from(google.privateKey).toString('base64'),
+      GOOGLE_SHEET_ID: 'invented-sheet_id-for-tests',
+      // The default, whatever the shell that runs the tests has set.
+      GOOGLE_SHEET_RANGE: '',
     },
     n8nUrl: N8N_URL,
     mocksUrl: MOCKS_URL,
     mailApiUrl: MAIL_API_URL,
     ownerEmail,
     ownerPassword,
+    googlePublicKey: google.publicKey,
   };
 }
 

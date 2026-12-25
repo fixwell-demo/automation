@@ -1,5 +1,6 @@
 // scripts/n8n/build-credentials.cjs: what goes into `n8n import:credentials`.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { generateKeyPairSync, verify, sign } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -11,9 +12,20 @@ interface Credential {
   data: Record<string, unknown>;
 }
 
-const { buildCredentials } = createRequire(import.meta.url)(
+interface Group {
+  name: string;
+  required: string[];
+  defaults: Record<string, string>;
+  workflow: string;
+}
+
+const { buildCredentials, googleSettings, OPTIONAL_GROUPS } = createRequire(import.meta.url)(
   '../../scripts/n8n/build-credentials.cjs',
-) as { buildCredentials: (env: Record<string, string | undefined>) => Credential[] };
+) as {
+  buildCredentials: (env: Record<string, string | undefined>) => Credential[];
+  googleSettings: (env: Record<string, string | undefined>) => Record<string, string> | null;
+  OPTIONAL_GROUPS: Group[];
+};
 
 const SCRIPT = join(resolve(import.meta.dirname, '../..'), 'scripts/n8n/build-credentials.cjs');
 
@@ -37,6 +49,36 @@ fixwellCredAppDb01 (postgres)
 
 const LEFT_OUT =
   'left out fixwellCredImap001 (imap): IMAP_HOST, IMAP_USER and IMAP_PASSWORD are not set\n';
+
+const GOOGLE_LEFT_OUT =
+  'left out fixwellCredGoogle1 (jwtAuth): GOOGLE_SERVICE_ACCOUNT_EMAIL, ' +
+  'GOOGLE_SERVICE_ACCOUNT_KEY_B64 and GOOGLE_SHEET_ID are not set\n';
+
+// Made at run time: no key is kept in the repository.
+const keyPair = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const base64 = (text: string): string => Buffer.from(text).toString('base64');
+const rsaKey = (modulusLength: number): string =>
+  generateKeyPairSync('rsa', {
+    modulusLength,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  }).privateKey;
+
+const GOOGLE = {
+  GOOGLE_SERVICE_ACCOUNT_EMAIL: 'reports@example.com',
+  GOOGLE_SERVICE_ACCOUNT_KEY_B64: base64(keyPair.privateKey),
+  GOOGLE_SHEET_ID: 'invented_Sheet-id_1',
+};
+
+/** What of the key must never be printed: the variable, and every line of the key itself. */
+const keyParts = (): string[] => [
+  GOOGLE.GOOGLE_SERVICE_ACCOUNT_KEY_B64,
+  ...keyPair.privateKey.split('\n').filter((line) => line && !line.startsWith('-----')),
+];
 
 const MAILBOX = {
   IMAP_HOST: 'imap.example.com',
@@ -172,7 +214,7 @@ describe('the optional mailbox credential', () => {
       env: { PATH: process.env['PATH'], ...ENV, ...blank },
       encoding: 'utf8',
     });
-    expect(output).toBe(`${LISTING}${LEFT_OUT}`);
+    expect(output).toBe(`${LISTING}${LEFT_OUT}${GOOGLE_LEFT_OUT}`);
   });
 
   it('stores the host and the login trimmed, the password exactly as given', () => {
@@ -211,7 +253,7 @@ describe('build-credentials.cjs as a script', () => {
       encoding: 'utf8',
     });
 
-    expect(output).toBe(`${LISTING}${LEFT_OUT}`);
+    expect(output).toBe(`${LISTING}${LEFT_OUT}${GOOGLE_LEFT_OUT}`);
   });
 
   it('lists the mailbox credential as created when the group is set, without a value', () => {
@@ -220,7 +262,7 @@ describe('build-credentials.cjs as a script', () => {
       encoding: 'utf8',
     });
 
-    expect(output).toBe(`${LISTING}fixwellCredImap001 (imap)\n`);
+    expect(output).toBe(`${LISTING}fixwellCredImap001 (imap)\n${GOOGLE_LEFT_OUT}`);
   });
 
   // The publish scripts ask this, so that they and the credentials cannot disagree.
@@ -229,8 +271,8 @@ describe('build-credentials.cjs as a script', () => {
     ['no', {}],
     ['no', { IMAP_HOST: ' ', IMAP_USER: '', IMAP_PASSWORD: '\t' }],
     ['no', { ...MAILBOX, IMAP_PASSWORD: ' ' }],
-  ])('answers "%s" to --has-mailbox for %o', (answer, variables) => {
-    const output = execFileSync(process.execPath, [SCRIPT, '--has-mailbox'], {
+  ])('answers "%s" to --configured mailbox for %o', (answer, variables) => {
+    const output = execFileSync(process.execPath, [SCRIPT, '--configured', 'mailbox'], {
       env: { PATH: process.env['PATH'], ...variables },
       encoding: 'utf8',
     });
@@ -311,5 +353,246 @@ describe('build-credentials.cjs as a script', () => {
     expect(status).toBe(1);
     expect(stdout).toBe('');
     expect(stderr).toBe('SLACK_BOT_TOKEN is not set or empty\n');
+  });
+});
+
+describe('the optional Google service-account credential', () => {
+  const google = (variables: Record<string, string>): Credential | undefined =>
+    buildCredentials({ ...ENV, ...variables }).find((c) => c.id === 'fixwellCredGoogle1');
+
+  const run = (args: string[], variables: Record<string, string>, input?: string) =>
+    spawnSync(process.execPath, [SCRIPT, ...args], {
+      env: { PATH: process.env['PATH'], ...ENV, ...variables },
+      encoding: 'utf8',
+      ...(input === undefined ? {} : { input }),
+    });
+
+  it.each<Record<string, string>>([
+    {},
+    {
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: ' ',
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64: '',
+      GOOGLE_SHEET_ID: '\t\n',
+    },
+  ])('is left out when the group is %j', (variables) => {
+    expect(buildCredentials({ ...ENV, ...variables })).toEqual(buildCredentials(ENV));
+    expect(googleSettings(variables)).toBeNull();
+  });
+
+  it('holds the decoded key and the public key derived from it', () => {
+    expect(google(GOOGLE)).toEqual({
+      id: 'fixwellCredGoogle1',
+      name: 'Google service account',
+      type: 'jwtAuth',
+      data: {
+        keyType: 'pemKey',
+        privateKey: keyPair.privateKey,
+        publicKey: keyPair.publicKey,
+        algorithm: 'RS256',
+      },
+    });
+    const data = google(GOOGLE)?.data as { privateKey: string; publicKey: string };
+    const signature = sign('sha256', Buffer.from('x'), data.privateKey);
+    expect(verify('sha256', Buffer.from('x'), data.publicKey, signature)).toBe(true);
+  });
+
+  it('comes after the mailbox', () => {
+    const ids = buildCredentials({ ...ENV, ...MAILBOX, ...GOOGLE }).map((c) => c.id);
+
+    expect(ids.slice(-2)).toEqual(['fixwellCredImap001', 'fixwellCredGoogle1']);
+  });
+
+  it('gives the settings trimmed, with the default range', () => {
+    const variables = {
+      ...GOOGLE,
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: ' reports@example.com\n',
+      GOOGLE_SHEET_ID: ' invented_Sheet-id_1 ',
+    };
+
+    expect(googleSettings({ ...variables, GOOGLE_SHEET_RANGE: ' ' })).toEqual({
+      email: 'reports@example.com',
+      sheetId: 'invented_Sheet-id_1',
+      range: 'Daily!A:K',
+    });
+    expect(googleSettings({ ...variables, GOOGLE_SHEET_RANGE: "'My Sheet'!A:K" })).toMatchObject({
+      range: "'My Sheet'!A:K",
+    });
+  });
+
+  it.each(['a', 'a'.repeat(200)])('accepts the sheet id %s', (id) => {
+    expect(googleSettings({ ...GOOGLE, GOOGLE_SHEET_ID: id })?.['sheetId']).toBe(id);
+  });
+
+  it.each([
+    [{ GOOGLE_SERVICE_ACCOUNT_EMAIL: 'x@example.com' }, 'KEY_B64, GOOGLE_SHEET_ID'],
+    [{ ...GOOGLE, GOOGLE_SERVICE_ACCOUNT_KEY_B64: ' ' }, 'KEY_B64'],
+    [{ ...GOOGLE, GOOGLE_SHEET_ID: '' }, 'SHEET_ID'],
+  ])('fails on a partly set group, naming what is missing: %#', (variables, missing) => {
+    const names = missing
+      .split(', ')
+      .map((name) =>
+        name.startsWith('GOOGLE')
+          ? name
+          : name === 'SHEET_ID'
+            ? 'GOOGLE_SHEET_ID'
+            : `GOOGLE_SERVICE_ACCOUNT_${name}`,
+      );
+
+    const { status, stdout, stderr } = run([], variables);
+
+    expect(status).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toBe(
+      `${names.join(', ')} not set or empty: set all of GOOGLE_SERVICE_ACCOUNT_EMAIL, ` +
+        'GOOGLE_SERVICE_ACCOUNT_KEY_B64 and GOOGLE_SHEET_ID, or none\n',
+    );
+  });
+
+  const ecKey = generateKeyPairSync('ec', {
+    namedCurve: 'P-256',
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  }).privateKey;
+
+  it.each([
+    ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'not-an-address'],
+    ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'two words@example.com'],
+    ['GOOGLE_SERVICE_ACCOUNT_KEY_B64', base64('not a key')],
+    ['GOOGLE_SERVICE_ACCOUNT_KEY_B64', base64(keyPair.publicKey)],
+    ['GOOGLE_SERVICE_ACCOUNT_KEY_B64', base64(ecKey)],
+    ['GOOGLE_SERVICE_ACCOUNT_KEY_B64', base64(keyPair.privateKey.slice(0, 200))],
+    ['GOOGLE_SHEET_ID', 'a/b'],
+    ['GOOGLE_SHEET_ID', 'a'.repeat(201)],
+    ['GOOGLE_SHEET_RANGE', 'a'.repeat(101)],
+    ['GOOGLE_SHEET_RANGE', 'Daily\u0007!A:K'],
+  ])('refuses a bad %s, naming it and printing no value', (variable, value) => {
+    const { status, stdout, stderr } = run([], { ...GOOGLE, [variable]: value });
+
+    expect(status).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toMatch(new RegExp(`^${variable} is not [^\n]*\n$`));
+    expect(stderr).not.toContain(value);
+  });
+
+  // A typo must not wait for the day the sheet is configured.
+  it('checks the range without the group too', () => {
+    expect(() => google({ GOOGLE_SHEET_RANGE: 'a'.repeat(101) })).toThrow('GOOGLE_SHEET_RANGE');
+  });
+
+  it('is listed, and answers --configured google', () => {
+    expect(run(['--list'], GOOGLE).stdout).toBe(
+      `${LISTING}${LEFT_OUT}fixwellCredGoogle1 (jwtAuth)\n`,
+    );
+    expect(run(['--configured', 'google'], GOOGLE).stdout).toBe('yes\n');
+    expect(run(['--configured', 'google'], {}).stdout).toBe('no\n');
+    expect(run(['--configured', 'google'], { ...GOOGLE, GOOGLE_SHEET_ID: ' ' }).stdout).toBe(
+      'no\n',
+    );
+  });
+
+  it.each([[['--configured']], [['--configured', 'nothing']], [['--has-mailbox-typo']]])(
+    'answers nothing to %j',
+    (args) => {
+      const { status, stdout } = run(args, {});
+
+      expect(status).not.toBe(0);
+      expect(stdout).toBe('');
+    },
+  );
+
+  it('masks the variable, the decoded key and each of its lines', () => {
+    const wrapped = (keyPair.privateKey.match(/[^\n]+/g) ?? []).join(' | ');
+    const input = [
+      ...keyParts(),
+      keyPair.privateKey,
+      JSON.stringify({ privateKey: keyPair.privateKey }),
+      wrapped,
+    ].join('\n');
+
+    const { stdout } = run(['--mask'], GOOGLE, input);
+
+    for (const part of keyParts()) expect(stdout.includes(part)).toBe(false);
+    expect(stdout).toContain('[masked]');
+  });
+
+  it('does not treat what is no key as lines of one', () => {
+    const { stdout } = run(
+      ['--mask'],
+      { ...GOOGLE, GOOGLE_SERVICE_ACCOUNT_KEY_B64: base64('e') },
+      'nothing secret here\n',
+    );
+
+    expect(stdout).toBe('nothing secret here\n');
+  });
+});
+
+describe('the optional groups', () => {
+  it('names, per group, the variables and the workflow it gates', () => {
+    expect(
+      OPTIONAL_GROUPS.map(({ name, required, defaults, workflow }) => ({
+        name,
+        required,
+        defaults,
+        workflow,
+      })),
+    ).toEqual([
+      {
+        name: 'mailbox',
+        required: ['IMAP_HOST', 'IMAP_USER', 'IMAP_PASSWORD'],
+        defaults: { IMAP_PORT: '993', IMAP_SECURE: 'true' },
+        workflow: 'fixwellMailbox001',
+      },
+      {
+        name: 'google',
+        required: [
+          'GOOGLE_SERVICE_ACCOUNT_EMAIL',
+          'GOOGLE_SERVICE_ACCOUNT_KEY_B64',
+          'GOOGLE_SHEET_ID',
+        ],
+        defaults: { GOOGLE_SHEET_RANGE: 'Daily!A:K' },
+        workflow: 'fixwellReport0001',
+      },
+    ]);
+  });
+});
+
+// n8n signs through a library that refuses a shorter RS256 key, at night, long after the start.
+describe('the size of the service account key', () => {
+  const withKey = (modulusLength: number) => ({
+    ...ENV,
+    ...GOOGLE,
+    GOOGLE_SERVICE_ACCOUNT_KEY_B64: base64(rsaKey(modulusLength)),
+  });
+
+  it('refuses 1024 bits, naming the minimum and not the key', () => {
+    expect(() => buildCredentials(withKey(1024))).toThrow(
+      'GOOGLE_SERVICE_ACCOUNT_KEY_B64 is not a base64-encoded RSA private key in PEM form of at least 2048 bits',
+    );
+  });
+
+  it('takes 2048 bits', () => {
+    expect(buildCredentials(withKey(2048)).map(({ id }) => id)).toContain('fixwellCredGoogle1');
+  });
+});
+
+// Two files hold the ids of the workflows that only a configured installation publishes.
+describe('the gated workflows', () => {
+  it('are the same for the shell scripts and for the credential builder', () => {
+    const inShell = execFileSync(
+      'sh',
+      ['-c', '. scripts/lib/workflow-ids.sh && printf "%s\\n" "$GATED_WORKFLOWS"'],
+      { cwd: resolve(import.meta.dirname, '../..'), encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter(Boolean);
+    const inBuilder = OPTIONAL_GROUPS.map(({ name, workflow }) => `${workflow} ${name}`);
+
+    expect(
+      {
+        missingFromWorkflowIdsSh: inBuilder.filter((entry) => !inShell.includes(entry)),
+        missingFromBuildCredentialsCjs: inShell.filter((entry) => !inBuilder.includes(entry)),
+      },
+      'scripts/lib/workflow-ids.sh and scripts/n8n/build-credentials.cjs differ ("<id> <group>")',
+    ).toEqual({ missingFromWorkflowIdsSh: [], missingFromBuildCredentialsCjs: [] });
   });
 });

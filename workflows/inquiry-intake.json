@@ -254,9 +254,9 @@
         "operation": "executeQuery",
         "options": {
           "connectionTimeout": 5,
-          "queryReplacement": "={{ [$json.event.id.toLowerCase().replace(/^urn:uuid:/, '')] }}"
+          "queryReplacement": "={{ [$json.event.id.toLowerCase().replace(/^urn:uuid:/, ''), 60] }}"
         },
-        "query": "WITH ins AS (INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted",
+        "query": "WITH recent AS (SELECT count(*) AS n FROM processed_events WHERE channel = 'form' AND first_seen_at > now() - interval '1 hour'), known AS (SELECT 1 FROM processed_events WHERE event_id = $1), ins AS (INSERT INTO processed_events (event_id) SELECT $1 FROM recent WHERE recent.n < $2 AND NOT EXISTS (SELECT 1 FROM known) ON CONFLICT DO NOTHING RETURNING event_id) SELECT EXISTS (SELECT 1 FROM ins) AS inserted, EXISTS (SELECT 1 FROM known) AS known, (SELECT n >= $2 FROM recent) AS capped",
         "resource": "database"
       },
       "position": [
@@ -301,16 +301,76 @@
       "typeVersion": 2.2
     },
     {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000082",
+      "name": "Over the cap?",
+      "notes": "A new event over the hourly cap. An event seen before stays a duplicate.",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000082-c",
+              "leftValue": "={{ $json.inserted === false && $json.known === false && $json.capped === true }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1980,
+        200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000083",
+      "name": "Respond 429",
+      "parameters": {
+        "options": {
+          "responseCode": 429,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Retry-After",
+                "value": "600"
+              }
+            ]
+          }
+        },
+        "respondWith": "json",
+        "responseBody": "{\"error\":\"too_many_inquiries\"}"
+      },
+      "position": [
+        2200,
+        400
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
       "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000039",
       "name": "Known event?",
-      "notes": "Only an answer from the database says duplicate. A node that fails before its query passes its input on, without \"inserted\".",
+      "notes": "Only an answer from the database says duplicate: an event seen before, or one that another delivery recorded at the same moment. A node that fails before its query passes its input on, without these three.",
       "parameters": {
         "conditions": {
           "combinator": "and",
           "conditions": [
             {
               "id": "a1c0f4d2-6b1e-4f7a-9c3d-000000000039-c",
-              "leftValue": "={{ $json.inserted === false }}",
+              "leftValue": "={{ $json.inserted === false && typeof $json.known === 'boolean' && typeof $json.capped === 'boolean' }}",
               "operator": {
                 "operation": "true",
                 "singleValue": true,
@@ -1204,6 +1264,24 @@
           {
             "index": 0,
             "node": "Accepted event",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Over the cap?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Over the cap?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond 429",
             "type": "main"
           }
         ],

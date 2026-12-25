@@ -1,5 +1,6 @@
 #!/bin/sh
 # Imports the workflows mounted in the n8n container, publishes them and checks they are active.
+# A published workflow that is not among them is unpublished.
 #
 # The ids to publish are read inside the container, from the directory it imports, so that
 # nothing is imported (and thereby unpublished) without being published again.
@@ -43,19 +44,18 @@ ids=$(printf '%s\n' "$listing" | sed 's/.* //')
 [ -n "$ids" ] || fail "no workflow ids were read from the n8n container"
 
 # Asked of the container, whose variables the credentials are made from.
-mailbox=yes
-if printf '%s\n' "$ids" | grep -qxF "$MAILBOX_WORKFLOW_ID"; then
-  mailbox=$(docker compose exec -T n8n node /fixwell/build-credentials.cjs --has-mailbox </dev/null) ||
-    mailbox=''
-fi
-published=$(ids_to_publish "$ids" "$mailbox") ||
-  fail 'could not tell whether a mailbox is configured'
+configured() {
+  docker compose exec -T n8n node /fixwell/build-credentials.cjs --configured "$1" </dev/null
+}
+select_published "$ids" configured || fail "$unclear"
 
 output=$(n8n_cli import:workflow --separate --input=/workflows) ||
   fail "import failed:
 $output"
 
-# Import leaves every workflow unpublished.
+unpublish_stale "$ids" || fail "$problem"
+
+# Import leaves every workflow in the files unpublished.
 for id in $published; do
   output=$(n8n_cli publish:workflow --id="$id") ||
     fail "publishing $id failed:
@@ -90,4 +90,4 @@ done
 for id in $published; do
   printf 'published %s\n' "$id"
 done
-[ "$published" = "$ids" ] || printf '%s\n' "$MAILBOX_LEFT_OUT"
+printf '%s' "$left_out"

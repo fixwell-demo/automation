@@ -286,6 +286,11 @@ about 20 an hour are processed, and the rest are never processed. Check
 [what the mail server has to guarantee](mailbox-intake.md#before-a-real-mailbox-is-connected)
 first.
 
+`HUBSPOT_RECORDS_URL` is optional and not among the twelve. It is the address of the HubSpot
+account's record pages up to the portal id, such as `https://app.hubspot.com/contacts/12345678`,
+and gives the Slack alert its [Open deal button](inquiry-intake.md#the-open-deal-button). Without it
+the alert has no such button. With a value of another form `automation` does not start.
+
 The Google variables are not among the twelve either. `GOOGLE_SERVICE_ACCOUNT_EMAIL`,
 `GOOGLE_SERVICE_ACCOUNT_KEY_B64` and `GOOGLE_SHEET_ID` are optional as a group, with
 `GOOGLE_SHEET_RANGE` (default `Daily!A:K`). With none of the three set, no Google credential is
@@ -355,7 +360,7 @@ The schedule is the server's and is not part of this repository. Details and exi
 
 The reset does not clear:
 
-- the settings of the nightly report in `app_settings`, which come from `.env`;
+- the settings in `app_settings`, which come from `.env`;
 - failed executions in n8n's database, with the inquiry in clear, until pruned;
 - the mock server's list of its last 200 requests, in memory, gone when `mock` restarts.
 

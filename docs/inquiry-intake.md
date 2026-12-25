@@ -92,8 +92,9 @@ Steps 1 to 5 belong to the webhook. An email enters at step 6 and skips step 10
    (`POST http://egress:8080/hubspot/crm/v3/objects/contacts/batch/upsert`), then create a deal
    associated with it (`POST http://egress:8080/hubspot/crm/v3/objects/deals`).
 9. **Alert** the `#inquiries` channel: `POST http://egress:8080/slack/api/chat.postMessage`. The
-   message has an Acknowledge button and, when a deal was created, an Open deal button. Nothing
-   handles the Acknowledge click yet, and the portal id in the deal link is a placeholder.
+   message has an Acknowledge button and, when a deal was created and
+   [`HUBSPOT_RECORDS_URL`](#the-open-deal-button) is set, an Open deal button. Nothing handles
+   the Acknowledge click yet.
 10. **Forward** a signed `inquiry.triaged` event
     ([`contracts/inquiry.triaged.json`](../contracts/inquiry.triaged.json)):
     `POST http://egress:8080/ops-app/api/webhooks/automation`.
@@ -315,6 +316,19 @@ SSRF protection is on (`N8N_SSRF_PROTECTION_ENABLED`): `egress` (`N8N_SSRF_ALLOW
 the only private address that HTTP requests from workflow nodes may reach. Other kinds of node,
 such as a database node, are not covered by this protection. The integration test proves it for the
 HTTP Request node only.
+
+### The Open deal button
+
+No answer of HubSpot says where the account's record pages are, so the address is a setting.
+`HUBSPOT_RECORDS_URL` is optional: open any record in the HubSpot account and copy its address up
+to and including the number after `/contacts/`, without a trailing slash, for example
+`https://app.hubspot.com/contacts/12345678` (the host can also be `app-<region>.hubspot.com`). The
+button links to `<address>/record/0-3/<deal id>`.
+
+At every start `scripts/n8n/settings.cjs` writes the value into the table `app_settings` as
+`hubspot_records_url`, where the workflow reads it, and removes it when the variable is not set.
+Any other value stops the start. Without the setting, or when it cannot be read, the alert is sent
+without the button and the execution does not fail.
 
 ## Trying it locally
 

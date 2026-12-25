@@ -58,6 +58,7 @@ export const FINDING_CODES = {
   'dmarc-policy-invalid': 'fail',
   'dmarc-policy-misplaced': 'fail',
   'dmarc-policy-weak': 'fail',
+  'dmarc-policy-monitor-only': 'warn',
   'dmarc-policy-ok': 'pass',
   'dmarc-subdomain-policy-invalid': 'fail',
   'dmarc-subdomain-policy-weak': 'fail',
@@ -74,7 +75,7 @@ export const FINDING_CODES = {
 export type FindingCode = keyof typeof FINDING_CODES;
 export type Level = 'pass' | 'warn' | 'fail';
 export type Check = 'spf' | 'dkim' | 'dmarc';
-export type Policy = 'quarantine' | 'reject';
+export type Policy = 'none' | 'quarantine' | 'reject';
 
 export interface Finding {
   check: Check;
@@ -99,6 +100,7 @@ export interface CheckOptions {
   dkimSelectors: readonly string[];
   /** Without selectors, DKIM counts as a failure unless this is set. */
   noDkim?: boolean;
+  /** Required of the envelope sender's name: mailFrom when given, otherwise the domain. */
   spfIncludes?: readonly string[];
   mailFrom?: string;
   requirePolicy?: Policy;
@@ -571,7 +573,12 @@ async function checkSpf(
     if (state.reached.has(include)) {
       report('spf', 'spf-include-found', name, `${include} is in the include chain`);
     } else if (!state.unknown) {
-      report('spf', 'spf-include-missing', name, `${include} is not in the include chain`);
+      report(
+        'spf',
+        'spf-include-missing',
+        name,
+        `${include} is not in the include chain of ${name}`,
+      );
     }
   }
 }
@@ -847,6 +854,8 @@ async function checkDmarcRecord(
     if (misplaced) say('dmarc-policy-misplaced', 'p must be the tag right after v');
     if (rank(policy) < rank(required)) {
       say('dmarc-policy-weak', `p=${policy} is weaker than the required ${required}`);
+    } else if (policy === 'none') {
+      say('dmarc-policy-monitor-only', 'p=none only monitors: failing mail is delivered as usual');
     } else if (!misplaced) {
       say('dmarc-policy-ok', `the policy is p=${policy}`);
     }
@@ -889,7 +898,12 @@ async function checkDmarc(
   if (records === undefined) return;
   const [record, ...others] = records.filter((answer) => DMARC_VERSION.test(answer));
   if (record === undefined) {
-    report('dmarc', 'dmarc-missing', name, 'no TXT record begins with v=DMARC1');
+    // RFC 7489 section 6.6.3 would go on to the organisational domain.
+    const note =
+      domain.split('.').length > 2
+        ? '; a record at the organisational domain is not looked up by this script'
+        : '';
+    report('dmarc', 'dmarc-missing', name, `no TXT record begins with v=DMARC1${note}`);
   } else if (others.length > 0) {
     report('dmarc', 'dmarc-multiple-records', name, 'the name has more than one DMARC record');
   } else if (!tooLong('dmarc', name, record, report)) {
@@ -937,12 +951,15 @@ async function part(
 
 export async function checkMailDns(options: CheckOptions, lookup: Lookup): Promise<Finding[]> {
   const domain = normaliseName(options.domain);
-  const spfNames = new Set([domain]);
-  if (options.mailFrom !== undefined) spfNames.add(normaliseName(options.mailFrom));
+  // SPF is evaluated for the envelope sender's domain, so the includes are expected there.
+  const sender = normaliseName(options.mailFrom ?? domain);
+  const spfNames = new Set([domain, sender]);
   const selectors = new Set(options.dkimSelectors.map(normaliseName));
 
   const parts = [...spfNames].map((name) =>
-    part(lookup, (query, report) => checkSpf(name, options.spfIncludes ?? [], query, report)),
+    part(lookup, (query, report) =>
+      checkSpf(name, name === sender ? (options.spfIncludes ?? []) : [], query, report),
+    ),
   );
   for (const selector of selectors) {
     const name = `${selector}._domainkey.${domain}`;

@@ -10,7 +10,7 @@ import type { CheckOptions, Finding, Lookup, Summary } from './lib/mail-dns.ts';
 
 const USAGE = `usage: node scripts/check-mail-dns.ts --domain <name>
   [--dkim-selector <s>]... [--no-dkim] [--spf-include <domain>]... [--mail-from <name>]
-  [--require-policy quarantine|reject] [--resolver <ip[:port]>]... [--timeout <ms>] [--json]`;
+  [--require-policy none|quarantine|reject] [--resolver <ip[:port]>]... [--timeout <ms>] [--json]`;
 
 const MAX_TIMEOUT_MS = 60_000;
 const MAX_SHOWN = 300;
@@ -62,8 +62,8 @@ function parse(args: string[]): Command {
   const requirePolicy = values['require-policy'];
   const selectors = values['dkim-selector'];
   if (domain === undefined) throw new Error('--domain is required');
-  if (requirePolicy !== 'quarantine' && requirePolicy !== 'reject') {
-    throw new Error('--require-policy must be quarantine or reject');
+  if (requirePolicy !== 'none' && requirePolicy !== 'quarantine' && requirePolicy !== 'reject') {
+    throw new Error('--require-policy must be none, quarantine or reject');
   }
   if (values['no-dkim'] && selectors.length > 0) {
     throw new Error('--no-dkim and --dkim-selector exclude each other');

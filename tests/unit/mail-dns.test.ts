@@ -350,6 +350,26 @@ describe('SPF include chains', () => {
     expect(failures(findings)).toEqual(['spf-include-missing']);
   });
 
+  const sender = 'bounce.example.com';
+  const withInclude = ['v=spf1 include:_spf.example.net -all'];
+  const without = ['v=spf1 -all'];
+  const expected = { mailFrom: sender, spfIncludes: ['_spf.example.net'] };
+
+  it('requires the includes of the mail-from name, not of the domain', async () => {
+    const findings = await check({ [DOMAIN]: without, [sender]: withInclude }, expected);
+    expect(failures(findings)).toEqual([]);
+    expect(findings.filter((f) => f.code === 'spf-include-found').map((f) => f.name)).toEqual([
+      sender,
+    ]);
+  });
+
+  it('is not satisfied by the domain when a mail-from name is given', async () => {
+    const findings = await check({ [DOMAIN]: withInclude, [sender]: without }, expected);
+    const failed = findings.filter((f) => f.level === 'fail');
+    expect(failed.map((f) => [f.code, f.name])).toEqual([['spf-include-missing', sender]]);
+    expect(failed[0]?.message).toContain(sender);
+  });
+
   it('checks the mail-from name the same way', async () => {
     const findings = await check(
       { 'bounce.example.com': ['v=spf1 include:_spf.example.net +all'] },
@@ -498,6 +518,34 @@ describe('DMARC records', () => {
     const record = `v=DMARC1; p=quarantine; ${rua}`;
     expect(await only(record)).toEqual(['dmarc-policy-ok']);
     expect(await only(record, {}, { requirePolicy: 'reject' })).toEqual(['dmarc-policy-weak']);
+  });
+
+  it('only warns about p=none when none is what is required', async () => {
+    const findings = await dmarc(`v=DMARC1; p=none; ${rua}`, {}, { requirePolicy: 'none' });
+    expect(failures(findings)).toEqual([]);
+    const warning = findings.find((f) => f.code === 'dmarc-policy-monitor-only');
+    expect(warning?.level).toBe('warn');
+    expect(warning?.message).toContain('only monitors');
+  });
+
+  it('passes an enforcing policy when none is required', async () => {
+    const record = `v=DMARC1; p=quarantine; ${rua}`;
+    expect(await only(record, {}, { requirePolicy: 'none' })).toEqual(['dmarc-policy-ok']);
+  });
+
+  it.each([
+    ['example.com', false],
+    ['mail.example.com', true],
+  ])('says for %s whether another record was not looked up: %s', async (domain, said) => {
+    const asked: string[] = [];
+    const findings = await check(
+      { [`_dmarc.${domain}`]: { status: 'nxdomain' } },
+      { domain },
+      asked,
+    );
+    const missing = findings.find((f) => f.code === 'dmarc-missing');
+    expect(missing?.message.includes('organisational domain is not looked up')).toBe(said);
+    expect(asked.filter((name) => name.startsWith('_dmarc.'))).toEqual([`_dmarc.${domain}`]);
   });
 
   const external = 'v=DMARC1; p=reject; rua=mailto:in@reports.example.org';

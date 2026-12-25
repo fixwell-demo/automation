@@ -112,6 +112,17 @@ describe('check-mail-dns.ts', { timeout: 30_000 }, () => {
     ]);
   });
 
+  it('accepts p=none with --require-policy none, with a warning', async () => {
+    const { code, report } = await json(
+      'monitor.example.org',
+      '--no-dkim',
+      '--require-policy',
+      'none',
+    );
+    expect(code).toBe(0);
+    expect(report.findings.map((f) => f.code)).toContain('dmarc-policy-monitor-only');
+  });
+
   it('accepts quarantine by default and not with --require-policy reject', async () => {
     expect((await check('soft.example.org', '--no-dkim')).code).toBe(0);
     const strict = await check('soft.example.org', '--no-dkim', '--require-policy', 'reject');
@@ -169,7 +180,7 @@ describe('check-mail-dns.ts', { timeout: 30_000 }, () => {
     ['a selector that is not a name', ['--domain', 'example.com', '--dkim-selector', 'a/b']],
     ['an include that is not a name', ['--domain', 'example.com', '--spf-include', '']],
     ['a mail-from that is not a name', ['--domain', 'example.com', '--mail-from', 'a@b']],
-    ['an unknown policy', ['--domain', 'example.com', '--require-policy', 'none']],
+    ['an unknown policy', ['--domain', 'example.com', '--require-policy', 'monitor']],
     ['a timeout of zero', ['--domain', 'example.com', '--timeout', '0']],
     ['a timeout that is not a number', ['--domain', 'example.com', '--timeout', '1s']],
     ['a resolver that is not an address', ['--domain', 'example.com', '--resolver', 'dns.test']],

@@ -53,6 +53,12 @@ function local(status: number, value: unknown): Answer {
 
 const refuse = (status: number, error: string): Answer => local(status, { error });
 
+/** Closing the connection is what ends an upload that would otherwise be read for ever. */
+function tooLarge(): Answer {
+  const answer = refuse(413, 'body_too_large');
+  return { ...answer, headers: { ...answer.headers, connection: 'close' } };
+}
+
 function pick(headers: IncomingHttpHeaders, names: readonly string[]): OutgoingHttpHeaders {
   return Object.fromEntries(
     names.flatMap((name) => {
@@ -65,24 +71,26 @@ function pick(headers: IncomingHttpHeaders, names: readonly string[]): OutgoingH
 function badFraming(headers: IncomingHttpHeaders): boolean {
   const encoding = headers['transfer-encoding'];
   if (encoding === undefined) return false;
+  // Both together: Node's parser normally answers 400 before the handler; this is the backstop.
   return headers['content-length'] !== undefined || encoding.toLowerCase() !== 'chunked';
 }
 
 /** Resolves to the answer to give when the body cannot be forwarded. */
 function readBody(req: IncomingMessage): Promise<Buffer | Answer> {
   return new Promise((resolve) => {
-    let chunks: Buffer[] = [];
+    const chunks: Buffer[] = [];
     let size = 0;
-    req.on('data', (chunk: Buffer) => {
+    const collect = (chunk: Buffer): void => {
       size += chunk.length;
       if (size <= MAX_REQUEST_BYTES) {
         chunks.push(chunk);
         return;
       }
-      // Answer now; the rest is read and thrown away so the client can receive the 413.
-      chunks = [];
-      resolve(refuse(413, 'body_too_large'));
-    });
+      req.off('data', collect);
+      req.pause();
+      resolve(tooLarge());
+    };
+    req.on('data', collect);
     req.on('end', () => {
       resolve(Buffer.concat(chunks));
     });
@@ -91,6 +99,23 @@ function readBody(req: IncomingMessage): Promise<Buffer | Answer> {
       resolve(refuse(400, 'bad_request'));
     });
   });
+}
+
+/** The path is handed over as received: going through URL would re-encode parts of it. */
+export function outboundOptions(
+  url: URL,
+  path: string,
+  headers: OutgoingHttpHeaders,
+): https.RequestOptions {
+  return {
+    ...urlToHttpOptions(url),
+    path,
+    method: 'POST',
+    headers: { ...headers, host: url.host },
+    agent: false,
+    // Set here so that NODE_TLS_REJECT_UNAUTHORIZED cannot switch verification off.
+    rejectUnauthorized: true,
+  };
 }
 
 /** One request out, one answer back. The first outcome wins; later events change nothing. */
@@ -103,14 +128,7 @@ function callUpstream(
 ): Promise<Answer> {
   return new Promise((resolve) => {
     const transport = url.protocol === 'https:' ? https : http;
-    // The path is handed over as received: going through URL would re-encode parts of it.
-    const outbound = transport.request({
-      ...urlToHttpOptions(url),
-      path,
-      method: 'POST',
-      headers: { ...headers, host: url.host },
-      agent: false,
-    });
+    const outbound = transport.request(outboundOptions(url, path, headers));
     const finish = (answer: Answer): void => {
       clearTimeout(timer);
       resolve(answer);
@@ -126,6 +144,11 @@ function callUpstream(
     outbound.on('error', unreachable);
     outbound.on('response', (response) => {
       const status = response.statusCode ?? 502;
+      // writeHead would throw on these.
+      if (status < 200 || status > 599) {
+        unreachable();
+        return;
+      }
       if (status >= 300 && status < 400) {
         finish(refuse(502, 'upstream_redirect'));
         return;
@@ -139,10 +162,6 @@ function callUpstream(
       });
       response.on('error', unreachable);
       response.on('end', () => {
-        if (!response.complete) {
-          unreachable();
-          return;
-        }
         finish({
           status,
           headers: pick(response.headers, RESPONSE_HEADERS),
@@ -174,15 +193,16 @@ export function createEgressApp(options: EgressOptions): RequestListener {
     const route = matchRoute(method, url);
     const isLive = route !== null && live.has(route.service);
     // Only names from the route table: the request line can carry a query or a spreadsheet id.
-    const name =
-      route === null ? '- - -' : `${route.service} ${route.label} ${isLive ? 'live' : 'standin'}`;
-    const reply = (answer: Answer): void => {
+    const name = route === null ? '- -' : `${route.service} ${route.label}`;
+    const reply = (answer: Answer, destination = '-'): void => {
       send(res, answer);
-      log(`egress ${name} ${String(answer.status)} ${String(Date.now() - started)}ms`);
+      const took = String(Date.now() - started);
+      log(`egress ${name} ${destination} ${String(answer.status)} ${took}ms`);
     };
 
+    // Not logged: the container's health check asks every few seconds.
     if (method === 'GET' && url === '/healthz') {
-      reply(local(200, { ok: true }));
+      send(res, local(200, { ok: true }));
       return;
     }
     if (route === null) {
@@ -209,7 +229,8 @@ export function createEgressApp(options: EgressOptions): RequestListener {
       'content-length': body.length,
       'user-agent': 'fixwell-egress',
     };
-    reply(await callUpstream(base, prefix + route.path, headers, body, timeoutMs));
+    const answer = await callUpstream(base, prefix + route.path, headers, body, timeoutMs);
+    reply(answer, isLive ? 'live' : 'standin');
   }
 
   return (req, res) => {

@@ -4,7 +4,7 @@ import type { IncomingHttpHeaders, Server } from 'node:http';
 import net from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createEgressApp } from '../../egress/src/app.ts';
+import { createEgressApp, outboundOptions } from '../../egress/src/app.ts';
 import type { EgressOptions } from '../../egress/src/app.ts';
 import { matchRoute, parseLive, REAL_BASES, SERVICES } from '../../egress/src/routes.ts';
 
@@ -128,22 +128,47 @@ function send(
   });
 }
 
-/** For a request the node:http client would not write. Resolves to the status code. */
-function sendRaw(port: number, request: string): Promise<number> {
+/** For a request the node:http client would not write. Resolves once the proxy closes. */
+function sendRaw(port: number, request: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(port, '127.0.0.1', () => socket.write(request));
     let received = '';
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
       received += chunk;
-      const status = /^HTTP\/1\.1 (\d{3})/.exec(received)?.[1];
-      if (status === undefined) return;
-      socket.destroy();
-      resolve(Number(status));
     });
     socket.on('error', reject);
     socket.on('end', () => {
-      reject(new Error('closed without a status line'));
+      const [head = '', body = ''] = received.split('\r\n\r\n');
+      const status = /^HTTP\/1\.1 (\d{3})/.exec(head)?.[1];
+      if (status === undefined) reject(new Error('closed without a status line'));
+      else resolve({ status: Number(status), body });
+    });
+  });
+}
+
+/** Sends a chunked body that never ends. Resolves with what came back once the proxy closes. */
+function sendEndless(port: number): Promise<string> {
+  return new Promise((resolve) => {
+    let received = '';
+    const chunk = `10000\r\n${'a'.repeat(0x10000)}\r\n`;
+    let timer: NodeJS.Timeout | undefined;
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write(
+        'POST /slack/api/chat.postMessage HTTP/1.1\r\nHost: egress\r\n' +
+          'Transfer-Encoding: chunked\r\n\r\n',
+      );
+      timer = setInterval(() => socket.write(chunk), 1);
+    });
+    socket.setEncoding('utf8');
+    socket.on('data', (data: string) => {
+      received += data;
+    });
+    // Writing to a connection the proxy has closed fails: that is the expected end.
+    socket.on('error', () => undefined);
+    socket.on('close', () => {
+      clearInterval(timer);
+      resolve(received);
     });
   });
 }
@@ -313,6 +338,10 @@ describe('refusals', () => {
     'POST /google-sheets/v4/spreadsheets/a/b/values/c:append',
     'POST /',
     'POST /slack',
+    // Only the sheet range lets "." and "%" through, so only here is the trick check what refuses.
+    ...['a..b', '%2e', '%2E%2E', '%2F', '%2f', '%5c', '%5C'].map(
+      (range) => `POST /google-sheets/v4/spreadsheets/a/values/${range}:append`,
+    ),
   ])('refuses %s without calling out', async (line) => {
     const { port, seen } = await both();
     const [method = '', path = ''] = line.split(' ');
@@ -345,29 +374,42 @@ describe('refusals', () => {
     expect(seen().map((r) => r.body.length)).toEqual([MIB]);
   });
 
-  it('refuses a request with both a length and a transfer encoding', async () => {
+  it('cuts off an upload that goes on past the limit', { timeout: 3000 }, async () => {
+    const { port, seen } = await both();
+    const started = Date.now();
+
+    const received = await sendEndless(port);
+
+    expect(received).toMatch(/^HTTP\/1\.1 413 /);
+    expect(received.toLowerCase()).toContain('connection: close');
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(seen()).toEqual([]);
+  });
+
+  it("leaves a length with a transfer encoding to the parser's bare 400", async () => {
     const { port, seen } = await both();
 
-    const status = await sendRaw(
+    const reply = await sendRaw(
       port,
       'POST /slack/api/chat.postMessage HTTP/1.1\r\nHost: egress\r\n' +
         'Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n',
     );
 
-    expect(status).toBe(400);
+    expect(reply).toEqual({ status: 400, body: '' });
     expect(seen()).toEqual([]);
   });
 
   it('refuses a transfer encoding other than chunked', async () => {
     const { port, seen } = await both();
 
-    const status = await sendRaw(
+    const reply = await sendRaw(
       port,
-      'POST /slack/api/chat.postMessage HTTP/1.1\r\nHost: egress\r\n' +
+      'POST /slack/api/chat.postMessage HTTP/1.1\r\nHost: egress\r\nConnection: close\r\n' +
         'Transfer-Encoding: gzip, chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n',
     );
 
-    expect(status).toBe(400);
+    expect(reply.status).toBe(400);
+    expect(json(reply.body)).toEqual({ error: 'bad_request' });
     expect(seen()).toEqual([]);
   });
 });
@@ -407,6 +449,35 @@ describe('upstream failures', () => {
 
     expect(reply.status).toBe(502);
     expect(json(reply.body)).toEqual({ error: 'upstream_unreachable' });
+  });
+
+  it.each(['099 Odd', '600 Odd'])('answers 502 for an upstream status of %s', async (line) => {
+    const server = net.createServer((socket) => {
+      socket.on('data', () => socket.end(`HTTP/1.1 ${line}\r\nContent-Length: 0\r\n\r\n`));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('no port');
+    const lines: string[] = [];
+    const url = `http://127.0.0.1:${String(address.port)}`;
+
+    const reply = await call(
+      await proxy({ realBases: basesAt(url), log: (entry) => lines.push(entry) }),
+    );
+    server.close();
+
+    expect(reply.status).toBe(502);
+    expect(json(reply.body)).toEqual({ error: 'upstream_unreachable' });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('slack post-message live 502');
+  });
+
+  it('verifies the certificate of an https base whatever the environment says', () => {
+    const options = outboundOptions(new URL('https://slack.com'), '/api/x', {});
+
+    expect(options.rejectUnauthorized).toBe(true);
+    expect(options.path).toBe('/api/x');
   });
 
   it('speaks TLS to an https base', async () => {
@@ -484,6 +555,7 @@ describe('the log', () => {
     expect(statuses).toEqual([200, 200, 404, 502, 504]);
     expect(lines).toHaveLength(5);
     for (const part of ['slack', 'post-message', 'live', '200']) expect(lines[0]).toContain(part);
+    expect(lines[2]).toContain('egress - - - 404 ');
     for (const secret of [
       'secret-token-xyz',
       'secret-key-xyz',
@@ -493,6 +565,39 @@ describe('the log', () => {
     ]) {
       expect(lines.join('\n')).not.toContain(secret);
     }
+  });
+});
+
+describe('the destination in the log', () => {
+  it('is left out when nothing was called', async () => {
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    const real = await upstream();
+    const live = await proxy({ realBases: basesAt(real.url), log });
+    const nowhere = await proxy({ live: new Set(), log });
+    const slack = '/slack/api/chat.postMessage';
+
+    await send(live, slack, { body: Buffer.alloc(MIB + 1, 'a') });
+    await send(live, slack, { headers: { 'transfer-encoding': 'gzip, chunked' }, body: '{}' });
+    await send(nowhere, slack, { body: '{}' });
+
+    expect(lines.map((line) => line.replace(/ \d+ms$/, ''))).toEqual([
+      'egress slack post-message - 413',
+      'egress slack post-message - 400',
+      'egress slack post-message - 503',
+    ]);
+  });
+
+  it('has no line for a health check', async () => {
+    const lines: string[] = [];
+    const port = await proxy({ log: (line) => lines.push(line) });
+
+    await send(port, '/healthz', { method: 'GET' });
+    expect(lines).toEqual([]);
+
+    await send(port, '/healthz');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('404');
   });
 });
 

@@ -63,18 +63,18 @@ npm run dns:check -- --domain <name> [options]
 or `node scripts/check-mail-dns.ts --domain <name> [options]`. Use the second form with `--json`
 when another program reads the output, because `npm run` prints its own lines first.
 
-| Option                     | Repeatable | Meaning                                                                                            |
-| -------------------------- | ---------- | -------------------------------------------------------------------------------------------------- |
-| `--domain <name>`          | no         | the domain to check; required                                                                      |
-| `--dkim-selector <s>`      | yes        | check the DKIM key at `<s>._domainkey.<domain>`                                                    |
-| `--no-dkim`                | flag       | do not check DKIM; cannot be combined with `--dkim-selector`                                       |
-| `--spf-include <domain>`   | yes        | require this name in the `include`/`redirect` chain of the envelope sender's SPF record            |
-| `--mail-from <name>`       | no         | a second name whose SPF record is checked, the envelope sender; `--spf-include` then applies to it |
-| `--require-policy <value>` | no         | weakest DMARC policy accepted: `none`, `quarantine` (default) or `reject`                          |
-| `--resolver <ip[:port]>`   | yes        | DNS server to ask (default: the system's); write an IPv6 address with a port as `[address]:port`   |
-| `--timeout <ms>`           | no         | per query, 1 to 60000 (default 5000); each query is tried once                                     |
-| `--deadline <ms>`          | no         | for the whole run, 1 to 600000 (default 30000)                                                     |
-| `--json`                   | flag       | print JSON instead of the table                                                                    |
+| Option                     | Repeatable | Meaning                                                                                                                         |
+| -------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--domain <name>`          | no         | the domain to check; required                                                                                                   |
+| `--dkim-selector <s>`      | yes        | check the DKIM key at `<s>._domainkey.<domain>`                                                                                 |
+| `--no-dkim`                | flag       | do not check DKIM; cannot be combined with `--dkim-selector`                                                                    |
+| `--spf-include <domain>`   | yes        | require this name in the `include`/`redirect` chain of the envelope sender's SPF record, with `+` on every `include` on the way |
+| `--mail-from <name>`       | no         | a second name whose SPF record is checked, the envelope sender; `--spf-include` then applies to it                              |
+| `--require-policy <value>` | no         | weakest DMARC policy accepted: `none`, `quarantine` (default) or `reject`                                                       |
+| `--resolver <ip[:port]>`   | yes        | DNS server to ask (default: the system's); write an IPv6 address with a port as `[address]:port`                                |
+| `--timeout <ms>`           | no         | per query and server, 1 to 60000 (default 5000); each server is tried once                                                      |
+| `--deadline <ms>`          | no         | for the whole run, 1 to 600000 (default 30000)                                                                                  |
+| `--json`                   | flag       | print JSON instead of the table                                                                                                 |
 
 Without `--dkim-selector` and without `--no-dkim`, the unchecked DKIM counts as a failure.
 
@@ -178,42 +178,55 @@ Each finding has a code with a fixed level.
 
 Checked at `--domain` and, when given, at `--mail-from`. The rules follow RFC 7208.
 
-| Code                        | Level | Meaning                                                                                                                                       |
-| --------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spf-missing`               | fail  | no TXT record begins with `v=spf1` (section 4.5)                                                                                              |
-| `spf-multiple-records`      | fail  | the name has more than one SPF record (sections 3.2, 4.5)                                                                                     |
-| `spf-syntax`                | fail  | a term is not valid SPF syntax (sections 4.6, 12)                                                                                             |
-| `spf-unknown-mechanism`     | fail  | a term is not an SPF mechanism; unknown modifiers are ignored (sections 4.6, 5)                                                               |
-| `spf-duplicate-modifier`    | fail  | `redirect` or `exp` appears more than once (section 6)                                                                                        |
-| `spf-too-many-terms`        | fail  | a record has more than 300 terms and is not evaluated (a limit of this script)                                                                |
-| `spf-all-fail`              | pass  | the record ends the evaluation with `-all` (section 5.1)                                                                                      |
-| `spf-softfail`              | warn  | it uses `~all` (section 5.1)                                                                                                                  |
-| `spf-neutral-all`           | fail  | it uses `?all` (section 5.1)                                                                                                                  |
-| `spf-pass-all`              | fail  | `+all` or a bare `all`: it lets any host send; also in an included record when every `include` on the way is a pass (`+`) (sections 5.1, 5.2) |
-| `spf-include-matches-all`   | warn  | `+all` behind an `include` that is not a pass: that `include` matches every host, and nothing after it is reached (section 5.2)               |
-| `spf-no-all`                | fail  | there is neither `all` nor `redirect` (sections 5.1, 6.1)                                                                                     |
-| `spf-ignored-terms`         | warn  | mechanisms after `all`, or a `redirect` beside it, are ignored (sections 5.1, 6.1)                                                            |
-| `spf-ptr`                   | warn  | the `ptr` mechanism is used (section 5.5)                                                                                                     |
-| `spf-macro-not-evaluated`   | warn  | a term with a macro is counted as a lookup and not followed                                                                                   |
-| `spf-invalid-target`        | fail  | an `include` or `redirect` target is not a DNS name that can be queried                                                                       |
-| `spf-target-not-a-name`     | warn  | the target of `a`, `mx`, `ptr` or `exists` is not a DNS name; some receivers treat that as an error (section 4.8)                             |
-| `spf-lookups-within-limit`  | pass  | the chain needs at most 10 DNS lookups (section 4.6.4)                                                                                        |
-| `spf-too-many-lookups`      | fail  | the chain needs more than 10 (section 4.6.4)                                                                                                  |
-| `spf-too-many-void-lookups` | fail  | more than 2 `include` or `redirect` lookups return nothing (section 4.6.4)                                                                    |
-| `spf-include-loop`          | fail  | an `include` or `redirect` leads back to a record already being evaluated                                                                     |
-| `spf-include-too-deep`      | fail  | a chain has more than 10 `include` or `redirect` steps (a limit of this script)                                                               |
-| `spf-include-no-record`     | fail  | an `include` target has no SPF record (section 5.2)                                                                                           |
-| `spf-redirect-no-record`    | fail  | a `redirect` target has no SPF record (section 6.1)                                                                                           |
-| `spf-include-found`         | pass  | a name given with `--spf-include` is in the chain                                                                                             |
-| `spf-include-missing`       | fail  | a name given with `--spf-include` is not in the chain                                                                                         |
+| Code                         | Level | Meaning                                                                                                                                       |
+| ---------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spf-missing`                | fail  | no TXT record begins with `v=spf1` (section 4.5)                                                                                              |
+| `spf-multiple-records`       | fail  | the name has more than one SPF record (sections 3.2, 4.5)                                                                                     |
+| `spf-syntax`                 | fail  | a term is not valid SPF syntax (sections 4.6, 12)                                                                                             |
+| `spf-unknown-mechanism`      | fail  | a term is not an SPF mechanism; unknown modifiers are ignored (sections 4.6, 5)                                                               |
+| `spf-duplicate-modifier`     | fail  | `redirect` or `exp` appears more than once (section 6)                                                                                        |
+| `spf-too-many-terms`         | fail  | a record has more than 300 terms and is not evaluated (a limit of this script)                                                                |
+| `spf-all-fail`               | pass  | `-all`, or in the deciding record an `include` with `-` that matches every host (sections 5.1, 5.2)                                           |
+| `spf-softfail`               | warn  | `~all`, or in the deciding record an `include` with `~` that matches every host (sections 5.1, 5.2)                                           |
+| `spf-neutral-all`            | fail  | `?all`, or in the deciding record an `include` with `?` that matches every host (sections 5.1, 5.2)                                           |
+| `spf-pass-all`               | fail  | `+all` or a bare `all`: it lets any host send; also in an included record when every `include` on the way is a pass (`+`) (sections 5.1, 5.2) |
+| `spf-include-matches-all`    | warn  | `+all` behind an `include` that is not a pass: that `include` matches every host, and nothing after it is reached (section 5.2)               |
+| `spf-no-all`                 | fail  | there is neither `all` nor `redirect` (sections 5.1, 6.1)                                                                                     |
+| `spf-ignored-terms`          | warn  | mechanisms after `all`, or a `redirect` beside it, are ignored (sections 5.1, 6.1)                                                            |
+| `spf-ptr`                    | warn  | the `ptr` mechanism is used (section 5.5)                                                                                                     |
+| `spf-macro-not-evaluated`    | warn  | a term with a macro is counted as a lookup and not followed                                                                                   |
+| `spf-redirect-macro`         | fail  | the `redirect` that decides how other hosts are treated has a macro, so that cannot be judged                                                 |
+| `spf-invalid-target`         | fail  | an `include` or `redirect` target is not a DNS name that can be queried                                                                       |
+| `spf-target-not-a-name`      | warn  | the target of `a`, `mx`, `ptr` or `exists` is not a DNS name; some receivers treat that as an error (section 4.8)                             |
+| `spf-lookups-within-limit`   | pass  | the chain needs at most 10 DNS lookups (section 4.6.4)                                                                                        |
+| `spf-too-many-lookups`       | fail  | the chain needs more than 10 (section 4.6.4)                                                                                                  |
+| `spf-too-many-void-lookups`  | fail  | more than 2 `include` or `redirect` lookups return nothing (section 4.6.4)                                                                    |
+| `spf-include-loop`           | fail  | an `include` or `redirect` leads back to a record already being evaluated                                                                     |
+| `spf-include-too-deep`       | fail  | a chain has more than 10 `include` or `redirect` steps (a limit of this script)                                                               |
+| `spf-include-no-record`      | fail  | an `include` target has no SPF record (section 5.2)                                                                                           |
+| `spf-redirect-no-record`     | fail  | a `redirect` target has no SPF record (section 6.1)                                                                                           |
+| `spf-include-found`          | pass  | a name given with `--spf-include` is in the chain, with `+` on every `include` on the way                                                     |
+| `spf-include-not-authorised` | fail  | such a name is reached only through an `include` with `-`, `~` or `?`, so its hosts are not authorised by that path                           |
+| `spf-include-missing`        | fail  | a name given with `--spf-include` is not in the chain                                                                                         |
 
 The verdict on `all` comes from the checked record, or from the record it redirects to. The `all`
 of an included record only matters when it is `+all`.
 
-When part of a chain was not read (a failed lookup, the deadline, a limit, or a record that cannot
-be evaluated), the script claims nothing about the whole chain: it reports neither
-`spf-lookups-within-limit` nor `spf-include-missing`. A macro does not count as such a case, so a
-required include that is not found still fails.
+An `include` of a record that passes every host matches every host. With `+`, `spf-pass-all` is
+reported on the included record. With `-`, `~` or `?`, the included record gets
+`spf-include-matches-all`, and the deciding record gets `spf-all-fail`, `spf-softfail` or
+`spf-neutral-all`. Nothing is reported for an `all` that is never reached.
+
+A macro in an `include`, or in a `redirect` inside an included record, is a warning
+(`spf-macro-not-evaluated`): the lookup is counted and not followed. A macro in the deciding
+`redirect` is a failure (`spf-redirect-macro`).
+
+The count pass, `spf-lookups-within-limit`, is not printed when the number is not known: a term
+is invalid (syntax, unknown mechanism, repeated modifier), an `include` or `redirect` has a macro,
+or part of the chain was not read (a failed lookup, the deadline, a limit, or a record that cannot
+be evaluated). `spf-too-many-lookups` is still reported from what was counted. When part of the
+chain was not read, neither `spf-include-missing` nor `spf-include-not-authorised` is reported. A
+macro does not suppress those two.
 
 ### DKIM
 
@@ -248,34 +261,34 @@ rules of RFC 8301 and RFC 8463. A record is checked until the first rule that re
 Checked at `_dmarc.<domain>`. A record counts when it begins with `v=DMARC1`. Section numbers are
 those of RFC 9989 unless another RFC is named.
 
-| Code                                   | Level | Meaning                                                                                                                      |
-| -------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `dmarc-missing`                        | fail  | no TXT record begins with `v=DMARC1` followed by a semicolon or the end (sections 4.7, 4.8)                                  |
-| `dmarc-multiple-records`               | fail  | the name has more than one (section 4.10)                                                                                    |
-| `dmarc-duplicate-tag`                  | fail  | a tag appears more than once (RFC 6376 section 3.2)                                                                          |
-| `dmarc-syntax`                         | warn  | a part of the record is not a tag and is ignored (section 4.8)                                                               |
-| `dmarc-leading-space`                  | warn  | the record starts with white space, which the grammar does not allow                                                         |
-| `dmarc-policy-missing`                 | fail  | there is no `p` tag, and it matters (see below) (section 4.10.1)                                                             |
-| `dmarc-policy-invalid`                 | fail  | `p` is not `none`, `quarantine` or `reject` (section 4.10.1)                                                                 |
-| `dmarc-policy-misplaced`               | warn  | `p` is not the tag right after `v`; allowed now, required by the older standard                                              |
-| `dmarc-policy-treated-as-none`         | warn  | `p` is missing or a policy tag is invalid, receivers act as `p=none`, and `--require-policy none` allows it (section 4.10.1) |
-| `dmarc-test-mode`                      | warn  | `t=y`: the message names the effective `p` (section 4.7)                                                                     |
-| `dmarc-policy-weak`                    | fail  | the effective `p` is weaker than `--require-policy`                                                                          |
-| `dmarc-policy-monitor-only`            | warn  | the effective policy is `none`, accepted because `--require-policy none` was given                                           |
-| `dmarc-policy-ok`                      | pass  | the effective `p` is `quarantine` or `reject` and meets `--require-policy`                                                   |
-| `dmarc-subdomain-policy-invalid`       | fail  | `sp` is not `none`, `quarantine` or `reject` (section 4.10.1)                                                                |
-| `dmarc-subdomain-policy-weak`          | fail  | the effective `sp` is weaker than `--require-policy`                                                                         |
-| `dmarc-subdomain-policy-weaker`        | warn  | `sp` meets `--require-policy` but is weaker than `p`                                                                         |
-| `dmarc-subdomain-policy-ignored`       | warn  | a weak or weaker `sp` or `np` on a subdomain's record, where receivers ignore it (section 4.7)                               |
-| `dmarc-nonexistent-policy-invalid`     | fail  | `np`, the policy for subdomains that do not exist, is not `none`, `quarantine` or `reject`                                   |
-| `dmarc-nonexistent-policy-weak`        | fail  | the effective `np` is weaker than `--require-policy`                                                                         |
-| `dmarc-nonexistent-policy-weaker`      | warn  | `np` meets `--require-policy` but is weaker than `p`                                                                         |
-| `dmarc-pct-removed`                    | warn  | `pct` is present and not `100`; newer receivers ignore it, older ones may not (appendix A.6)                                 |
-| `dmarc-no-aggregate-reports`           | warn  | there is no `rua`                                                                                                            |
-| `dmarc-report-uri-invalid`             | fail  | a `rua` or `ruf` address is not a URI, or is a `mailto:` without a usable address                                            |
-| `dmarc-report-uri-not-mailto`          | warn  | a report address is a URI of another kind (section 4.7)                                                                      |
-| `dmarc-too-many-report-uris`           | warn  | `rua` or `ruf` lists more than 10 addresses; only the first 10 are checked                                                   |
-| `dmarc-external-report-not-authorised` | warn  | reports go to another organisational domain that has not authorised them (RFC 9990 section 4, RFC 9991 section 5)            |
+| Code                                   | Level | Meaning                                                                                                                                     |
+| -------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dmarc-missing`                        | fail  | no TXT record begins with `v=DMARC1` followed by a semicolon or the end (sections 4.7, 4.8)                                                 |
+| `dmarc-multiple-records`               | fail  | the name has more than one (section 4.10)                                                                                                   |
+| `dmarc-duplicate-tag`                  | fail  | a tag appears more than once (RFC 6376 section 3.2)                                                                                         |
+| `dmarc-syntax`                         | warn  | a part of the record is not a tag and is ignored (section 4.8)                                                                              |
+| `dmarc-leading-space`                  | warn  | the record starts with white space, which the grammar does not allow                                                                        |
+| `dmarc-policy-missing`                 | fail  | there is no `p` tag, and it matters (see below) (section 4.10.1)                                                                            |
+| `dmarc-policy-invalid`                 | fail  | `p` is not `none`, `quarantine` or `reject` (section 4.10.1)                                                                                |
+| `dmarc-policy-misplaced`               | warn  | `p` is not the tag right after `v`; allowed now, required by the older standard                                                             |
+| `dmarc-policy-treated-as-none`         | warn  | `p` is missing or a policy tag is invalid, receivers act as `p=none`, and `--require-policy none` allows it (section 4.10.1)                |
+| `dmarc-test-mode`                      | warn  | `t=y`: the message names the effective `p` (section 4.7)                                                                                    |
+| `dmarc-policy-weak`                    | fail  | the effective `p` is weaker than `--require-policy`                                                                                         |
+| `dmarc-policy-monitor-only`            | warn  | the effective policy is `none`, accepted because `--require-policy none` was given                                                          |
+| `dmarc-policy-ok`                      | pass  | the effective `p` is `quarantine` or `reject` and meets `--require-policy`                                                                  |
+| `dmarc-subdomain-policy-invalid`       | fail  | `sp` is not `none`, `quarantine` or `reject` (section 4.10.1)                                                                               |
+| `dmarc-subdomain-policy-weak`          | fail  | the effective `sp` is weaker than `--require-policy`                                                                                        |
+| `dmarc-subdomain-policy-weaker`        | warn  | `sp` meets `--require-policy` but is weaker than `p`                                                                                        |
+| `dmarc-subdomain-policy-ignored`       | warn  | a weak `sp` or `np` that receivers ignore because a parent domain publishes a record (sections 4.10.1, 4.10.2)                              |
+| `dmarc-nonexistent-policy-invalid`     | fail  | `np`, the policy for subdomains that do not exist, is not `none`, `quarantine` or `reject`                                                  |
+| `dmarc-nonexistent-policy-weak`        | fail  | the effective `np` is weaker than `--require-policy`                                                                                        |
+| `dmarc-nonexistent-policy-weaker`      | warn  | `np` meets `--require-policy` but is weaker than `p`                                                                                        |
+| `dmarc-pct-removed`                    | warn  | `pct` is present and not `100`; newer receivers ignore it, older ones may not (appendix A.6)                                                |
+| `dmarc-no-aggregate-reports`           | warn  | there is no `rua`                                                                                                                           |
+| `dmarc-report-uri-invalid`             | fail  | a `rua` or `ruf` address is not a URI, or is a `mailto:` without a usable address                                                           |
+| `dmarc-report-uri-not-mailto`          | warn  | a report address is a URI of another kind (section 4.7)                                                                                     |
+| `dmarc-too-many-report-uris`           | warn  | `rua` or `ruf` lists more than 10 addresses; only the first 10 are checked                                                                  |
+| `dmarc-external-report-not-authorised` | warn  | reports go to another organisational domain with no authorisation record beginning with `v=DMARC1` (RFC 9990 section 4, RFC 9991 section 5) |
 
 How the policy tags are judged:
 
@@ -284,10 +297,27 @@ How the policy tags are judged:
 - **Missing or invalid tags.** When `p` is missing, or `p`, `sp` or `np` is invalid, receivers act
   as `p=none` if the record has a usable `rua`, and otherwise apply no DMARC at all. Without a
   usable `rua` the finding fails whatever is required. With one, it fails unless
-  `--require-policy none` was given. No other policy finding is made for such a record.
-- **Subdomain records.** On the record of a name with more than two labels, receivers ignore `sp`
-  and `np`, so a weak one only warns. With `psd=n` the record declares its name the organisational
-  domain, and `sp` and `np` are judged as usual. An invalid value is judged as described above.
+  `--require-policy none` was given, which gives `dmarc-policy-treated-as-none` and
+  `dmarc-policy-monitor-only` instead. No other policy finding is made for such a record. For a
+  record without `p`:
+
+  | `--require-policy`     | With a usable `rua`                                                 | Without one                  |
+  | ---------------------- | ------------------------------------------------------------------- | ---------------------------- |
+  | `none`                 | `dmarc-policy-treated-as-none` and `dmarc-policy-monitor-only` warn | `dmarc-policy-missing` fails |
+  | `quarantine`, `reject` | `dmarc-policy-missing` fails                                        | `dmarc-policy-missing` fails |
+
+- **`sp` and `np` on a name with more than two labels.** Receivers leave them unused when the
+  organisational domain is a name above it. When such a record has no `psd` tag and its `sp` or
+  `np` is weaker than required, the script looks for DMARC records at the parent names: at
+  `_dmarc.` plus the last labels, longest first, from at most seven labels down to one (for
+  `mail.example.com`: `_dmarc.example.com`, then `_dmarc.com`), stopping at a record with `psd=n`
+  or `psd=y` (RFC 9989 sections 4.10, 4.10.2). If a parent is the organisational domain, the weak
+  value warns (`dmarc-subdomain-policy-ignored`, and so does a value that is only weaker than `p`).
+  If none is, because no parent publishes a record or because the parent one label above
+  says it is a public suffix (`psd=y`), the value is judged and a weak one fails. A failed parent lookup gives
+  `lookup-failed` (exit 3) and no finding about `sp` or `np`. With `psd=n` or `psd=y` on the record
+  itself, `sp` and `np` are judged and nothing is looked up. These extra lookups happen only in
+  this situation.
 - **Removed tags.** `pct`, `rf` and `ri` are not part of the current standard. `pct` other than
   `100` warns; `pct=100`, `rf` and `ri` are passed over silently.
 
@@ -323,21 +353,19 @@ signed, aligned or delivered.
 - Alignment: whether the `From` domain of the mail you send aligns with the SPF and DKIM domains.
   The `adkim` and `aspf` tags, which set how strict alignment is, are not judged; neither is `fo`.
 - DKIM: only the selectors you give, and not whether they are the ones the provider signs with.
-- SPF macros are not expanded. An `include` with a macro only warns: its lookup is counted and the
-  record behind it is not read.
+- SPF macros are not expanded, and the record behind a term with a macro is not read. In an
+  `include` that is only a warning; in the deciding `redirect` it is a failure.
 - The addresses behind `a`, `mx`, `ptr` and `exists`. Those terms are counted, but their names are
   not looked up, so their empty answers and the separate limits for `mx` and `ptr` are not
   checked. The text behind `exp` is not fetched.
 - How wide the `ip4` and `ip6` ranges are. A record that authorises every address, such as
   `ip4:0.0.0.0/0` or two `/1` networks, passes.
-- The DMARC record of the organisational domain: there is no fallback and no DNS tree walk. For a
-  subdomain without its own record the script reports `dmarc-missing`, although a receiver would
-  look further up.
-- Public suffixes. The organisational domain is taken to be the last two labels, and a name with
-  more than two labels is treated as a subdomain. Under a suffix such as `co.uk` that is wrong: a
-  report address at another organisation under the same suffix is not noticed as external, and the
-  record of a domain such as `example.co.uk` is treated as a subdomain's, so a weak `sp` or `np`
-  only warns.
+- A DMARC record for a name that has none of its own: there is no fallback. The script reports
+  `dmarc-missing`, although a receiver would look further up. Parent records are read only to
+  judge a weak `sp` or `np`, as described above.
+- Public suffixes, for report addresses: whether an address is external is decided by comparing
+  the last two labels. Under a suffix such as `co.uk` a report address at another organisation
+  under the same suffix is not noticed as external.
 - A different report address named in an authorisation record: only its `v=DMARC1` is checked.
 - DNS as others see it. The answers are those of one resolver at one moment, without DNSSEC
   validation.
@@ -356,6 +384,7 @@ followed is bounded:
 | `include`/`redirect` chain                                     | 10 steps                 |
 | DNS-querying SPF terms followed, for one checked name          | 20                       |
 | Report addresses checked in each of `rua` and `ruf`            | 10                       |
+| Parent names looked up for `sp` and `np`                       | at most 7                |
 | Failed lookups after which an SPF chain is followed no further | 3                        |
 | Time for the whole run                                         | 30,000 ms (`--deadline`) |
 

@@ -185,8 +185,8 @@ mail server of its own, and a real one has
 [not been tried](mailbox-intake.md#in-the-deployment).
 
 Use a dedicated, empty mailbox. When the workflow is first published, every unread mail under
-2,000,000 bytes already in it is taken and marked read. At most about 20 an hour are processed,
-and the rest are never processed. Check
+2,000,000 bytes that n8n can read is taken and marked read, also the mail already in it. At most
+about 20 an hour are processed, and the rest are never processed. Check
 [what the mail server has to guarantee](mailbox-intake.md#before-a-real-mailbox-is-connected)
 first.
 

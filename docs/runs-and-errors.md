@@ -127,11 +127,14 @@ shows `Mailbox intake: unknown` and `unhandled error in unknown`. A mailbox that
 reached when the workflow is published raised no alert when tried.
 
 A mail that the mailbox intake cannot record, or cannot hand to the pipeline, fails its execution.
-There is one alert and one row for the batch. When the application database is down or its
-credential is missing, the alert is still posted but no row is written, as the error workflow
-writes through the same credential to the same database. The row reads `Mailbox intake`, the last
-node `Stop: mail not processed` and the message `mail could not be recorded or handed over`. The
-public run log shows `unhandled error in Stop: mail not processed`.
+There is one alert and one row for the batch. When the application database cannot be used while
+n8n's own database still works, as with a missing credential, the alert is still posted but no row
+is written: the error workflow writes through the same credential to the same database. The row
+reads `Mailbox intake`, the last node `Stop: mail not processed` and the message
+`mail could not be recorded or handed over`. The public run log shows
+`unhandled error in Stop: mail not processed`. Both databases are on one Postgres server. When that
+server is down, n8n 3.7.6 cannot store the execution and runs no node, so nothing is announced and
+the mail, already marked read, is lost (not tried).
 
 Limits:
 

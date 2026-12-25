@@ -11,12 +11,13 @@
       },
       "id": "b7e4c1d9-3a52-4e8b-9f61-000000000001",
       "name": "Mail",
-      "notes": "Every unread mail, marked read before anything else happens, so a mail is taken at most once. No memory of the last message number: a mailbox that is made anew would be ignored.",
+      "notes": "Unread mail under 2,000,000 bytes, marked read before anything else happens, so a mail is taken at most once. The trigger holds whole mails in memory, up to 20 at once, so the server leaves larger ones out: they stay unread. With \"trackLastMessageId\" false n8n clears the stored message number only when the trigger is activated; while it stays connected, n8n still records and applies it. So a mailbox that is made anew while the connection heals in place can ignore new mail until the trigger is next activated. After a real outage the trigger is activated again and starts clean.",
       "parameters": {
         "downloadAttachments": false,
         "format": "simple",
         "mailbox": "INBOX",
         "options": {
+          "customEmailConfig": "[\"UNSEEN\",[\"SMALLER\",2000000]]",
           "trackLastMessageId": false
         },
         "postProcessAction": "read"
@@ -141,7 +142,7 @@
       "id": "b7e4c1d9-3a52-4e8b-9f61-000000000004",
       "name": "Parse",
       "parameters": {
-        "jsCode": "// One item at a time: a mail may hold anything, and one must never affect another of its batch.\n// Every item here was cut to size by the nodes before, and every pattern below is linear.\nconst crypto = require('crypto');\n\nconst MAX_ADDRESS = 254;\nconst MAX_NAME = 120;\nconst MAX_MESSAGE = 2000;\n// Conservative: one ASCII address, a domain of labels and a top-level domain of letters.\nconst ADDRESS = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,}$/;\n// Letters of any script, marks, spaces, apostrophes, hyphens and dots.\nconst NAME_LIKE = /^[\\p{L}\\p{M} '\\u2019\\u2010\\u2011.-]+$/u;\nconst AUTOMATIC_PRECEDENCE = ['bulk', 'junk', 'list', 'auto_reply'];\nconst UNSEEN_CHARACTERS = /(?![\\n\\t])[\\p{Cc}\\p{Cs}]/gu;\nconst ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '\"', '&#39;': \"'\", '&apos;': \"'\", '&nbsp;': ' ' };\n\nconst string = (value) => (typeof value === 'string' ? value : '');\nconst clean = (value) => string(value).replace(/\\r\\n?/g, '\\n').replace(UNSEEN_CHARACTERS, '');\nconst oneLine = (value) => clean(value).replace(/\\s+/g, ' ').trim();\nconst cut = (value, length) => [...value].slice(0, length).join('');\n\n// The first address of a From header, with its display name. A comma outside quotes ends an\n// address only once there is an \"@\" before it: \"Reyes, Dana <...>\" arrives without quotes too.\nconst sender = (header) => {\n  let quoted = false;\n  let before = '';\n  for (let index = 0; index < header.length; index += 1) {\n    const character = header[index];\n    if (quoted && character === '\\\\') {\n      before += character + string(header[index + 1]);\n      index += 1;\n      continue;\n    }\n    if (character === '\"') quoted = !quoted;\n    if (!quoted && character === '<') {\n      const end = header.indexOf('>', index);\n      return { name: before, address: end < 0 ? '' : header.slice(index + 1, end).trim() };\n    }\n    if (!quoted && (character === ',' || character === ';') && before.includes('@')) break;\n    before += character;\n  }\n  return { name: '', address: before.trim() };\n};\n\nconst isName = (value) => NAME_LIKE.test(value) && /\\p{L}/u.test(value);\n\nconst nameOf = (display, address) => {\n  let name = oneLine(display);\n  const quotes = name[0];\n  if (name.length > 1 && (quotes === '\"' || quotes === \"'\") && name.endsWith(quotes)) {\n    name = name.slice(1, -1).trim();\n  }\n  const parts = name.split(',').map((part) => part.trim());\n  if (parts.length === 2 && parts.every(isName)) name = `${parts[1]} ${parts[0]}`;\n  const usable = isName(name) ? name : address.slice(0, address.lastIndexOf('@'));\n  return cut(usable, MAX_NAME).trim();\n};\n\nconst isAutomatic = (mail, address) => {\n  const submitted = oneLine(mail.auto_submitted).toLowerCase();\n  const local = address.slice(0, address.lastIndexOf('@')).toLowerCase();\n  return (\n    (submitted !== '' && submitted !== 'no') ||\n    AUTOMATIC_PRECEDENCE.includes(oneLine(mail.precedence).toLowerCase()) ||\n    oneLine(mail.list_id) !== '' ||\n    local === 'mailer-daemon' ||\n    local === 'postmaster' ||\n    local.startsWith('no-reply') ||\n    local.startsWith('noreply')\n  );\n};\n\n// What a reader of the HTML would see, roughly: enough to classify a household problem.\nconst fromHtml = (html) =>\n  html\n    // Comments, scripts and styles with their content, to the end when they are never closed.\n    .replace(/<!--[\\s\\S]*?(?:-->|$)|<(script|style)\\b[\\s\\S]*?(?:<\\/\\1\\s*>|$)/gi, ' ')\n    // A tag that the size cut left open.\n    .replace(/<[A-Za-z!\\/][^<>]*$/, '')\n    .replace(/<\\/?(?:br|p|div|li|tr|h[1-6]|table|ul|ol|blockquote)\\b[^<>]*>/gi, '\\n')\n    .replace(/<\\/?[A-Za-z!][^<>]*>/g, '')\n    // In one pass, so that \"&amp;lt;\" stays the text \"&lt;\".\n    .replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39);/g, (entity) => ENTITIES[entity]);\n\nconst textOf = (mail) => {\n  const plain = clean(mail.text);\n  const text = plain.trim() === '' ? clean(fromHtml(string(mail.html))) : plain;\n  return text\n    .split('\\n')\n    .map((line) => line.replace(/\\s+/g, ' ').trim())\n    .filter((line) => !line.startsWith('>'))\n    .join('\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n};\n\n// A UUID made from what identifies the mail, so that the same mail gets the same id again.\nconst eventId = (identity) => {\n  const hex = crypto.createHash('sha256').update(identity).digest('hex');\n  const variant = ((parseInt(hex[16], 16) & 3) | 8).toString(16);\n  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;\n};\n\nconst parse = (mail) => {\n  const { name: display, address } = sender(oneLine(mail.from));\n  if (address.length > MAX_ADDRESS || !ADDRESS.test(address)) {\n    return { skip: true, reason: 'no_sender' };\n  }\n  if (isAutomatic(mail, address)) return { skip: true, reason: 'automatic' };\n  const text = textOf(mail);\n  if (text === '') return { skip: true, reason: 'empty' };\n\n  const subject = oneLine(mail.subject);\n  const received = Number.isFinite(mail.received_at) ? mail.received_at : Date.now();\n  const messageId = oneLine(mail.message_id);\n  return {\n    skip: false,\n    started_at: received,\n    event: {\n      id: eventId(messageId || `${address}|${subject}|${text}`),\n      type: 'inquiry.email',\n      version: 1,\n      occurred_at: new Date(received).toISOString(),\n      source: 'email',\n      data: {\n        name: nameOf(display, address),\n        email: address,\n        phone: null,\n        message: cut(`Subject: ${subject}\\n\\n${text}`, MAX_MESSAGE),\n        subject,\n      },\n    },\n  };\n};\n\nreturn $input.all().map((item, index) => {\n  let json;\n  try {\n    json = parse(item.json);\n  } catch {\n    json = { skip: true, reason: 'unreadable' };\n  }\n  return { json, pairedItem: { item: index } };\n});"
+        "jsCode": "// One item at a time: a mail may hold anything, and one must never affect another of its batch.\n// Every item here was cut to size by the nodes before, and every pattern below is linear.\nconst crypto = require('crypto');\n\nconst MAX_ADDRESS = 254;\nconst MAX_NAME = 120;\nconst MAX_MESSAGE = 2000;\n// The pattern of the website gate (\"Validate\" in the intake), so that both ways in accept the same\n// addresses. Change both together. It backtracks badly on huge input: the length is checked first.\nconst EMAIL =\n  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;\n// Everything but letters of any script, marks, spaces, apostrophes, hyphens and dots.\nconst NOT_NAME = /[^\\p{L}\\p{M} '\\u2019\\u2010\\u2011.-]/gu;\n// Zero-width and other formatting characters, which would split a word or hide in it.\nconst INVISIBLE = /[\\p{Cf}\\p{Default_Ignorable_Code_Point}]/gu;\nconst AUTOMATIC_PRECEDENCE = ['bulk', 'junk', 'list', 'auto_reply'];\nconst UNSEEN_CHARACTERS = /(?![\\n\\t])[\\p{Cc}\\p{Cs}]/gu;\nconst ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '\"', '&#39;': \"'\", '&apos;': \"'\", '&nbsp;': ' ' };\n\nconst string = (value) => (typeof value === 'string' ? value : '');\nconst clean = (value) => string(value).replace(/\\r\\n?/g, '\\n').replace(UNSEEN_CHARACTERS, '');\nconst oneLine = (value) => clean(value).replace(/\\s+/g, ' ').trim();\nconst cut = (value, length) => [...value].slice(0, length).join('');\n\n// Where the quote opened at `start` is closed, or -1: an unbalanced quote is an ordinary character.\nconst closingQuote = (header, start) => {\n  for (let index = start + 1; index < header.length; index += 1) {\n    if (header[index] === '\\\\') index += 1;\n    else if (header[index] === '\"') return index;\n  }\n  return -1;\n};\n\n// The first address of a From header, with what stands before it. The names arrive decoded, so\n// they can hold \"<...>\" themselves: an angle group is the address only if it holds no \"<\" and the\n// first mailbox ends with it. A comma outside quotes ends a bare address once there is an \"@\"\n// before it.\nconst sender = (header) => {\n  for (let index = 0; index < header.length; index += 1) {\n    const character = header[index];\n    if (character === '\"') {\n      const end = closingQuote(header, index);\n      if (end >= 0) index = end;\n    } else if (character === '<') {\n      const end = header.indexOf('>', index + 1);\n      if (end < 0) continue;\n      const inner = header.slice(index + 1, end);\n      if (!inner.includes('<') && /^\\s*(?:[,;]|$)/.test(header.slice(end + 1))) {\n        return { name: header.slice(0, index), address: inner.trim() };\n      }\n    } else if ((character === ',' || character === ';') && header.slice(0, index).includes('@')) {\n      return { name: '', address: header.slice(0, index).trim() };\n    }\n  }\n  return { name: '', address: header.trim() };\n};\n\n// The pipeline redacts the words of the name from the text before the model sees it, so as much of\n// the name as can be read is kept: a signature holds those words.\nconst nameOf = (display, address) => {\n  let name = display.replace(INVISIBLE, '').trim();\n  if (name.length > 1 && name.startsWith(\"'\") && name.endsWith(\"'\")) name = name.slice(1, -1);\n  let usable = '';\n  if (!name.includes('@')) {\n    // Remarks in brackets, the innermost first.\n    let before;\n    do {\n      before = name;\n      name = name.replace(/\\([^()]*\\)|\\[[^[\\]]*\\]/g, ' ');\n    } while (name !== before);\n    const parts = name\n      .split(',')\n      .map((part) => part.replace(NOT_NAME, ' ').replace(/\\s+/g, ' ').trim())\n      .filter((part) => /\\p{L}/u.test(part));\n    // \"Last, First\", perhaps with more behind it.\n    if (parts.length > 1) parts.splice(0, 2, parts[1], parts[0]);\n    usable = cut(parts.join(' '), MAX_NAME).trim();\n  }\n  return usable || cut(address.slice(0, address.lastIndexOf('@')), MAX_NAME);\n};\n\nconst isAutomatic = (mail, address) => {\n  const submitted = oneLine(mail.auto_submitted).toLowerCase();\n  const local = address.slice(0, address.lastIndexOf('@')).toLowerCase();\n  return (\n    (submitted !== '' && submitted !== 'no') ||\n    AUTOMATIC_PRECEDENCE.includes(oneLine(mail.precedence).toLowerCase()) ||\n    oneLine(mail.list_id) !== '' ||\n    local === 'mailer-daemon' ||\n    local === 'postmaster' ||\n    local.startsWith('no-reply') ||\n    local.startsWith('noreply')\n  );\n};\n\n// What a reader of the HTML would see, roughly: enough to classify a household problem.\nconst fromHtml = (html) =>\n  html\n    // Comments, scripts and styles with their content, to the end when they are never closed.\n    .replace(/<!--[\\s\\S]*?(?:-->|$)|<(script|style)\\b[\\s\\S]*?(?:<\\/\\1\\s*>|$)/gi, ' ')\n    // A tag that the size cut left open.\n    .replace(/<[A-Za-z!\\/][^<>]*$/, '')\n    .replace(/<\\/?(?:br|p|div|li|tr|h[1-6]|table|ul|ol|blockquote)\\b[^<>]*>/gi, '\\n')\n    .replace(/<\\/?[A-Za-z!][^<>]*>/g, '')\n    // In one pass, so that \"&amp;lt;\" stays the text \"&lt;\".\n    .replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39);/g, (entity) => ENTITIES[entity]);\n\nconst textOf = (mail) => {\n  const plain = clean(mail.text);\n  const text = plain.trim() === '' ? clean(fromHtml(string(mail.html))) : plain;\n  return text\n    .split('\\n')\n    .map((line) => line.replace(/\\s+/g, ' ').trim())\n    .filter((line) => !line.startsWith('>'))\n    .join('\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n};\n\n// A UUID made from what identifies the mail, so that the same mail gets the same id again.\nconst eventId = (identity) => {\n  const hex = crypto.createHash('sha256').update(identity).digest('hex');\n  const variant = ((parseInt(hex[16], 16) & 3) | 8).toString(16);\n  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;\n};\n\nconst parse = (mail) => {\n  // Not \"oneLine\": it would turn a zero-width character into a space that splits a name.\n  const { name: display, address } = sender(clean(mail.from).replace(/[\\t\\n]+/g, ' ').trim());\n  if (address.length > MAX_ADDRESS || !EMAIL.test(address)) {\n    return { skip: true, reason: 'no_sender' };\n  }\n  if (isAutomatic(mail, address)) return { skip: true, reason: 'automatic' };\n  const text = textOf(mail);\n  if (text === '') return { skip: true, reason: 'empty' };\n\n  const subject = oneLine(mail.subject);\n  const received = Number.isFinite(mail.received_at) ? mail.received_at : Date.now();\n  const messageId = oneLine(mail.message_id);\n  return {\n    skip: false,\n    started_at: received,\n    event: {\n      id: eventId(messageId || `${address}|${subject}|${text}`),\n      type: 'inquiry.email',\n      version: 1,\n      occurred_at: new Date(received).toISOString(),\n      source: 'email',\n      data: {\n        name: nameOf(display, address),\n        email: address,\n        phone: null,\n        message: cut(`Subject: ${subject}\\n\\n${text}`, MAX_MESSAGE),\n        subject,\n      },\n    },\n  };\n};\n\nreturn $input.all().map((item, index) => {\n  let json;\n  try {\n    json = parse(item.json);\n  } catch {\n    json = { skip: true, reason: 'unreadable' };\n  }\n  return { json, pairedItem: { item: index } };\n});"
       },
       "position": [
         660,
@@ -193,7 +194,7 @@
       },
       "id": "b7e4c1d9-3a52-4e8b-9f61-000000000006",
       "name": "Record event id",
-      "notes": "Records the mail unless it is already known or 20 mails were accepted in the last hour. Each mail by its own statement, so that the next one counts it. A mail whose statement fails is dropped.",
+      "notes": "Records the mail unless it is already known or 20 mails were accepted in the last hour. Each mail by its own statement, so that the next one counts it. A failed statement fails the execution, once the others are handed over.",
       "onError": "continueErrorOutput",
       "parameters": {
         "operation": "executeQuery",
@@ -280,7 +281,7 @@
       "id": "b7e4c1d9-3a52-4e8b-9f61-000000000009",
       "name": "Run the pipeline",
       "notes": "One call for each mail, as the pipeline reads one item a call. Not waited for: a slow or failing mail does not hold the others, and the pipeline announces its own failures. n8n refuses a call from any workflow id the pipeline does not list.",
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "parameters": {
         "mode": "each",
         "options": {
@@ -299,6 +300,20 @@
       ],
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.3
+    },
+    {
+      "id": "b7e4c1d9-3a52-4e8b-9f61-000000000010",
+      "name": "Stop: mail not processed",
+      "notes": "The mails that end here are marked read and will not come again: the failed execution is what announces them, once for a batch.",
+      "parameters": {
+        "errorMessage": "mail could not be recorded or handed over"
+      },
+      "position": [
+        1980,
+        220
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1
     }
   ],
   "connections": {
@@ -374,6 +389,25 @@
           {
             "index": 0,
             "node": "Accepted?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Stop: mail not processed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Run the pipeline": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Stop: mail not processed",
             "type": "main"
           }
         ]

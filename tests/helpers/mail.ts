@@ -243,8 +243,8 @@ export async function purgeMailbox(): Promise<void> {
   await api('/mail/purge', 'POST');
 }
 
-/** How many messages of the inbox are not marked as read, asked over IMAP. */
-export async function unseenCount(account?: Account): Promise<number> {
+/** Logs in to the inbox over IMAP, runs the commands and returns their untagged lines. */
+async function inInbox(commands: string[], account?: Account): Promise<string[]> {
   const { env } = stack();
   const { login, password } = account ?? {
     login: env['IMAP_USER'] ?? '',
@@ -271,12 +271,30 @@ export async function unseenCount(account?: Account): Promise<number> {
     await read();
     await command('a1', `LOGIN ${quoted(login)} ${quoted(password)}`);
     await command('a2', 'SELECT INBOX');
-    const search = await command('a3', 'SEARCH UNSEEN');
+    const untagged: string[] = [];
+    for (const [index, text] of commands.entries()) {
+      untagged.push(...(await command(`b${String(index)}`, text)));
+    }
     await command('a4', 'LOGOUT');
-    const found = search.find((line) => line.startsWith('* SEARCH'));
-    if (found === undefined) throw new Error('IMAP SEARCH: no result line');
-    return found.split(' ').slice(2).filter(Boolean).length;
+    return untagged;
   } finally {
     socket.destroy();
   }
+}
+
+/** How many messages of the inbox are not marked as read, asked over IMAP. */
+export async function unseenCount(account?: Account): Promise<number> {
+  const lines = await inInbox(['SEARCH UNSEEN'], account);
+  const found = lines.find((line) => line.startsWith('* SEARCH'));
+  if (found === undefined) throw new Error('IMAP SEARCH: no result line');
+  return found.split(' ').slice(2).filter(Boolean).length;
+}
+
+/**
+ * Marks every message of the inbox as read, as another mail client would. Unlike a purge, this
+ * takes nothing away: a client that is connected would not learn that messages are gone, and then
+ * misses the next ones.
+ */
+export async function markAllRead(): Promise<void> {
+  await inInbox(['STORE 1:* +FLAGS (\\Seen)']);
 }

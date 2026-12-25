@@ -8,6 +8,7 @@ interface Node {
   type: string;
   typeVersion?: number;
   credentials?: object;
+  position?: number[];
   onError?: string;
   disabled?: boolean;
   parameters: { conditions?: { combinator: string; conditions: Condition[] } };
@@ -234,6 +235,7 @@ describe('the health workflow', () => {
 
 describe('the mailbox intake', () => {
   const mailbox = (): Workflow => workflow('mailbox-intake');
+  const STOP = 'Stop: mail not processed';
   const CHAIN = ['Mail', 'Small enough?', 'Keep what the parser needs', 'Parse'];
 
   const parametersOf = (name: string): Record<string, unknown> =>
@@ -268,15 +270,37 @@ describe('the mailbox intake', () => {
 
   it('goes on to the pipeline through the gate, and ends on every other output', () => {
     expect(Object.keys(mailbox().connections).sort()).toEqual(
-      [...CHAIN, 'Inquiry?', 'Record event id', 'Accepted?', 'Hand over'].sort(),
+      [
+        ...CHAIN,
+        'Inquiry?',
+        'Record event id',
+        'Accepted?',
+        'Hand over',
+        'Run the pipeline',
+      ].sort(),
     );
     expect(outputs(mailbox(), 'Mail')).toEqual([['Small enough?']]);
     expect(outputs(mailbox(), 'Small enough?')).toEqual([['Keep what the parser needs']]);
     expect(outputs(mailbox(), 'Parse')).toEqual([['Inquiry?']]);
     expect(outputs(mailbox(), 'Inquiry?')).toEqual([['Record event id']]);
-    expect(outputs(mailbox(), 'Record event id')).toEqual([['Accepted?']]);
+    expect(outputs(mailbox(), 'Record event id')).toEqual([['Accepted?'], [STOP]]);
     expect(outputs(mailbox(), 'Accepted?')).toEqual([['Hand over']]);
     expect(outputs(mailbox(), 'Hand over')).toEqual([['Run the pipeline']]);
+    expect(outputs(mailbox(), 'Run the pipeline')).toEqual([[], [STOP]]);
+    expect(outputs(mailbox(), STOP)).toEqual([]);
+  });
+
+  // Those mails are marked read already: the failed execution is what says that they are lost.
+  it('fails the execution for a mail it could not record or hand over, after the others', () => {
+    expect(nodeNamed(mailbox(), STOP)).toMatchObject({
+      type: 'n8n-nodes-base.stopAndError',
+      parameters: { errorMessage: 'mail could not be recorded or handed over' },
+    });
+    // n8n runs the branches of a node from the top of the canvas down.
+    const height = (name: string): number => nodeNamed(mailbox(), name)?.position?.[1] ?? NaN;
+    for (const node of mailbox().nodes) {
+      if (node.name !== STOP) expect(height(node.name)).toBeLessThan(height(STOP));
+    }
   });
 
   it('has the error handling it needs, and nothing disabled', () => {
@@ -287,7 +311,7 @@ describe('the mailbox intake', () => {
     expect(Object.fromEntries(onError)).toEqual({
       'Small enough?': 'continueRegularOutput',
       'Record event id': 'continueErrorOutput',
-      'Run the pipeline': 'continueRegularOutput',
+      'Run the pipeline': 'continueErrorOutput',
     });
     expect(mailbox().nodes.filter((node) => node.disabled)).toEqual([]);
     expect(mailbox().settings).toEqual({
@@ -310,7 +334,11 @@ describe('the mailbox intake', () => {
       postProcessAction: 'read',
       format: 'simple',
       downloadAttachments: false,
-      options: { trackLastMessageId: false },
+      options: {
+        // The server leaves out larger mails: the trigger holds whole mails in memory.
+        customEmailConfig: '["UNSEEN",["SMALLER",2000000]]',
+        trackLastMessageId: false,
+      },
     });
   });
 

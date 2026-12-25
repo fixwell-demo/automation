@@ -106,21 +106,32 @@ describe('the sender', () => {
   it.each([
     ['"Reyes, Dana" <dana@example.com>', 'Dana Reyes', 'dana@example.com'],
     ['Reyes, Dana <dana@example.com>', 'Dana Reyes', 'dana@example.com'],
+    ['"Reyes, Dana, Jr." <dana@example.com>', 'Dana Reyes Jr.', 'dana@example.com'],
     ["'Dana Reyes' <dana@example.com>", 'Dana Reyes', 'dana@example.com'],
     ['Dana Reyes <dana@example.com>', 'Dana Reyes', 'dana@example.com'],
+    ['Dana Reyes (Home) <dreyes@example.com>', 'Dana Reyes', 'dreyes@example.com'],
+    ['Dana Reyes [Home (old)] <dreyes@example.com>', 'Dana Reyes', 'dreyes@example.com'],
+    ['"Dana \\"Danny\\" Reyes" <dana@example.com>', 'Dana Danny Reyes', 'dana@example.com'],
+    ['Dana "Danny" Reyes <dana@example.com>', 'Dana Danny Reyes', 'dana@example.com'],
+    ['Dana Rey\u200bes <dana@example.com>', 'Dana Reyes', 'dana@example.com'],
+    ['Dana Rey\ufeffes <dana@example.com>', 'Dana Reyes', 'dana@example.com'],
     ['Zoë O’Marlowe-Quill <zoe@example.com>', 'Zoë O’Marlowe-Quill', 'zoe@example.com'],
     ['dana.reyes@example.com', 'dana.reyes', 'dana.reyes@example.com'],
     ['<dana.reyes@example.com>', 'dana.reyes', 'dana.reyes@example.com'],
     ['"" <dana@example.com>', 'dana', 'dana@example.com'],
     ['"other@example.com" <dana@example.com>', 'dana', 'dana@example.com'],
-    ['Dana (Home) <dana@example.com>', 'dana', 'dana@example.com'],
-    ['Unit 12 <dana@example.com>', 'dana', 'dana@example.com'],
-    ['"Reyes, Dana, Quill" <dana@example.com>', 'dana', 'dana@example.com'],
-    ['"Say \\"Dana\\"" <dana@example.com>', 'dana', 'dana@example.com'],
+    ['(Home) <dana@example.com>', 'dana', 'dana@example.com'],
+    ['Unit 12 <dana@example.com>', 'Unit', 'dana@example.com'],
     ['"---" <dana@example.com>', 'dana', 'dana@example.com'],
     ['Dana <dana@example.com>, Quill <quill@example.com>', 'Dana', 'dana@example.com'],
+    ['Dana <dana@example.com> ; Quill <quill@example.com>', 'Dana', 'dana@example.com'],
     ['dana@example.com, Quill <quill@example.com>', 'dana', 'dana@example.com'],
     ['"<quill@example.com>" <dana@example.com>', 'dana', 'dana@example.com'],
+    // A display name is decoded before it arrives, so it can look like an address of its own.
+    ['quill@example.org <quill@example.org> <real@example.com>', 'real', 'real@example.com'],
+    ['Dana <3 <dana@example.com>', 'Dana', 'dana@example.com'],
+    ['5" pipe <dana@example.com>', 'pipe', 'dana@example.com'],
+    ["dana.o'brien@example.com", "dana.o'brien", "dana.o'brien@example.com"],
   ])('%s is %s at %s', (from, name, email) => {
     expect(event({ from }).data).toMatchObject({ name, email });
   });
@@ -133,7 +144,11 @@ describe('the sender', () => {
     'Dana <dană@example.com>',
     'Dana <dana@exämple.com>',
     'Dana <dana@localhost>',
-    'Dana <dana@example.c>',
+    'Dana <.@example.com>',
+    'Dana <a..b@example.com>',
+    'Dana <.dana@example.com>',
+    'Dana <dana.@example.com>',
+    'Dana <dana@example.com> and more',
     'Dana <dana@@example.com>',
     'Dana <dana@example..com>',
     'Dana <dana@-example.com>',
@@ -141,6 +156,21 @@ describe('the sender', () => {
     'undisclosed-recipients:;',
   ])('is refused without a usable address: %s', (from) => {
     expect(parse({ from })).toEqual({ skip: true, reason: 'no_sender' });
+  });
+
+  // One rule for both ways in: what the website form accepts, the mailbox takes.
+  it('checks an address with the pattern of the website gate', () => {
+    const patternIn = (workflowFile: string, node: string): string | undefined => {
+      const path = resolve(import.meta.dirname, '../../workflows', workflowFile);
+      const found = (JSON.parse(readFileSync(path, 'utf8')) as { nodes: Node[] }).nodes.find(
+        ({ name }) => name === node,
+      );
+      return /const EMAIL =\s+(\/.+\/i);\n/.exec(found?.parameters.jsCode ?? '')?.[1];
+    };
+    const gate = patternIn('inquiry-intake.json', 'Validate');
+
+    expect(gate).toBeDefined();
+    expect(patternIn('mailbox-intake.json', 'Parse')).toBe(gate);
   });
 
   it('keeps at most 120 characters of the name', () => {
@@ -305,7 +335,7 @@ describe('a hostile mail', () => {
     const { event: found, started_at } = result;
     expect(typeof started_at).toBe('number');
     expect(found?.id).toMatch(UUID);
-    expect(found?.data.email).toMatch(/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$/);
+    expect(found?.data.email).toMatch(/^[^\s<>"(),;:@]+@[A-Za-z0-9.-]+$/);
     expect(found?.data.name.length).toBeGreaterThan(0);
     expect(found?.data.message).not.toMatch(/\p{Surrogate}/u);
     expect(Array.from(found?.data.message ?? '').length).toBeLessThanOrEqual(2000);

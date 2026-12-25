@@ -10,6 +10,7 @@ import {
   executionCount,
   insertEmailEvents,
   intakeRuns,
+  renameTable,
   workflowFailures,
   type IntakeRun,
   type WorkflowFailure,
@@ -30,6 +31,7 @@ import {
 } from '../helpers/intake.ts';
 import {
   MAILBOX_ADDRESS,
+  markAllRead,
   purgeMailbox,
   sendMail,
   unseenCount,
@@ -255,6 +257,20 @@ describe('mails that describe a problem', () => {
     expect(content).not.toMatch(/<b>|color: red|&amp;/);
   });
 
+  it('reach the model without the name that signs them', async () => {
+    await resetMock();
+    const signed = mail('Dana Reyes (Home) <dreyes@example.com>', 'Radiator', {
+      text: 'The radiator knocks.\n\nThanks,\nDana Reyes',
+    });
+
+    await send(signed);
+    await processed(MAIL_TIMEOUT_MS, signed);
+    const content = holding(await mockRequests(), CLAUDE, 'radiator');
+
+    expect(content).not.toContain('Reyes');
+    expect(content).toContain('[redacted] [redacted]');
+  });
+
   it('are in the public run log, masked', async () => {
     const answer = async (skill: string): Promise<string> => {
       const response = await fetch(`${inject('stack').n8nUrl}/webhook/runs?skill=${skill}`);
@@ -298,6 +314,42 @@ describe('mails that are left alone', () => {
       await read(before);
 
       await expectNothingHappened(before);
+    },
+    2 * MAIL_TIMEOUT_MS + CLI_TIMEOUT_MS,
+  );
+});
+
+describe('a mail of 2,000,000 bytes or more', () => {
+  it(
+    'stays unread on the server and causes nothing, while a small one with it is processed',
+    async () => {
+      await clearEmailEvents();
+      await resetMock();
+      const before = await snapshot();
+      // About 3 MB as sent.
+      const large = mail('Hana Sorrel <hana.sorrel@example.com>', 'Photos', {
+        text: 'leak '.repeat(440_000),
+      });
+      const small = mail('Nils Harrow <nils.harrow@example.com>', 'Vent', {
+        text: 'The vent rattles.',
+      });
+      try {
+        // The large one first: were it fetched, it would have an execution of its own.
+        await send(large, small);
+        await processed(MAIL_TIMEOUT_MS, small);
+        await sleep(SETTLE_MS);
+        await waitForIdle(MAILBOX_WORKFLOW_ID);
+
+        expect(await unseenCount()).toBe(1);
+        expect(await runsOf(large)).toEqual([]);
+        expect(await executionCount(MAILBOX_WORKFLOW_ID)).toBe(before.mailboxRuns + 1);
+        expect(await executionCount(INTAKE_WORKFLOW_ID)).toBe(before.pipelineRuns + 1);
+        expect(await emailEventCount()).toBe(1);
+        expect(await failureAlerts()).toEqual([]);
+      } finally {
+        // Or it stays unread, and the waits below never see every mail read.
+        await markAllRead();
+      }
     },
     2 * MAIL_TIMEOUT_MS + CLI_TIMEOUT_MS,
   );
@@ -348,7 +400,97 @@ describe('one mail of a batch whose CRM call fails', () => {
   );
 });
 
+describe('a mail that cannot be recorded', () => {
+  it(
+    'is announced as lost, and the next one is processed once the table is back',
+    async () => {
+      await clearEmailEvents();
+      await resetMock();
+      const failures = (await workflowFailures()).length;
+      const before = await newest(MAILBOX_WORKFLOW_ID);
+      const lost = mail('Ivo Brandt <ivo.brandt@example.com>', 'Step', {
+        text: 'A step is loose.',
+      });
+
+      await renameTable('processed_events', 'processed_events_away');
+      try {
+        await send(lost);
+        await vi.waitFor(
+          async () => {
+            expect(await alertsSent()).toHaveLength(1);
+          },
+          {
+            timeout: MAIL_TIMEOUT_MS,
+            interval: 500,
+          },
+        );
+        await sleep(SETTLE_MS);
+      } finally {
+        await renameTable('processed_events_away', 'processed_events');
+      }
+
+      const failed = await failedSince(MAILBOX_WORKFLOW_ID, before);
+      expect(failed).toHaveLength(1);
+      expect((await workflowFailures()).slice(failures)).toMatchObject([
+        {
+          workflow_name: 'Mailbox intake',
+          execution_id: failed[0],
+          last_node: 'Stop: mail not processed',
+          message: 'mail could not be recorded or handed over',
+        },
+      ]);
+      const alerts = await failureAlerts();
+      expect(alerts).toHaveLength(1);
+      expect(JSON.stringify(alerts[0]?.body)).toContain('Workflow failed: Mailbox intake');
+      expect(await runsOf(lost)).toEqual([]);
+
+      const next = mail('Lena Croft <lena.croft@example.com>', 'Rail', {
+        text: 'The rail wobbles.',
+      });
+      await send(next);
+      await processed(MAIL_TIMEOUT_MS, next);
+    },
+    3 * MAIL_TIMEOUT_MS,
+  );
+});
+
 describe('the hourly cap', () => {
+  it(
+    'is counted for each mail of a batch',
+    async () => {
+      await clearEmailEvents();
+      await insertEmailEvents(19);
+      await resetMock();
+      // Skipped. The trigger notices what arrives in the 15 s after it only later, together.
+      const primer = mail('Quill Marlowe <quill@example.com>', 'Away', {
+        text: 'I am away.',
+        headers: { 'Auto-Submitted': 'auto-replied' },
+      });
+      const started = await executionCount(MAILBOX_WORKFLOW_ID);
+      await send(primer);
+      await vi.waitFor(
+        async () => {
+          expect(await executionCount(MAILBOX_WORKFLOW_ID)).toBe(started + 1);
+        },
+        { timeout: MAIL_TIMEOUT_MS, interval: 500 },
+      );
+      const before = await snapshot();
+      const two = [
+        mail('Cato Fenn <cato.fenn@example.com>', 'Lock', { text: 'The lock jams.' }),
+        mail('Juno Ashby <juno.ashby@example.com>', 'Latch', { text: 'The latch sticks.' }),
+      ];
+
+      await send(...two);
+      await read(before);
+      await mockRequests();
+
+      expect(await executionCount(MAILBOX_WORKFLOW_ID)).toBe(before.mailboxRuns + 1);
+      expect(await runsOf(...two)).toHaveLength(1);
+      expect(await emailEventCount()).toBe(20);
+    },
+    3 * MAIL_TIMEOUT_MS,
+  );
+
   it(
     'leaves the twenty-first mail of an hour alone',
     async () => {
@@ -397,7 +539,7 @@ describe('when the mail server goes away', () => {
         await start();
       }
       // The mail server keeps its mail in memory: the mailbox is a new one, numbered from the start.
-      const after = mail('Juno Ashby <juno.ashby@example.com>', 'Drain', {
+      const after = mail('Rosa Imber <rosa.imber@example.com>', 'Drain', {
         text: 'The dishwasher will not drain.',
       });
       await send(after);

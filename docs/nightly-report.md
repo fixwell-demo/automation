@@ -13,19 +13,21 @@ The day is the current UTC day. Columns B to I and K are computed from the rows 
 dated that day (the [run log](runs-and-errors.md#what-is-stored): website and email inquiries that
 reached the end of the pipeline), and column J from the rows of `workflow_failures`.
 
-| Column | Value              | What it holds                                                      |
-| ------ | ------------------ | ------------------------------------------------------------------ |
-| A      | `day`              | the UTC day, as text (`YYYY-MM-DD`)                                |
-| B      | `inquiries`        | all runs of the day                                                |
-| C      | `form`             | runs of channel `form`                                             |
-| D      | `email`            | runs of channel `email`                                            |
-| E      | `emergency`        | runs with urgency `emergency`                                      |
-| F      | `soon`             | runs with urgency `soon`                                           |
-| G      | `routine`          | runs with urgency `routine`                                        |
-| H      | `fallback`         | runs whose classification source is `fallback`                     |
-| I      | `with_failed_step` | runs with the result `error`                                       |
-| J      | `failures`         | failures recorded that day, of any workflow, the report's included |
-| K      | `avg_duration_ms`  | average `duration_ms` of the day's runs, rounded; 0 without any    |
+| Column | Value              | What it holds                                                    |
+| ------ | ------------------ | ---------------------------------------------------------------- |
+| A      | `day`              | the UTC day, as text (`YYYY-MM-DD`)                              |
+| B      | `inquiries`        | all runs of the day                                              |
+| C      | `form`             | runs of channel `form`                                           |
+| D      | `email`            | runs of channel `email`                                          |
+| E      | `emergency`        | runs with urgency `emergency`                                    |
+| F      | `soon`             | runs with urgency `soon`                                         |
+| G      | `routine`          | runs with urgency `routine`                                      |
+| H      | `fallback`         | runs whose classification source is `fallback`                   |
+| I      | `with_failed_step` | runs with the result `error`                                     |
+| J      | `failures`         | failures of any workflow recorded that day before the report ran |
+| K      | `avg_duration_ms`  | average `duration_ms` of the day's runs, rounded; 0 without any  |
+
+The report's own failure comes after its figures are read, so no row counts it.
 
 The figures are counts and one average. The row holds no name, address, phone number, message or
 event id. No header row is written, and the values are sent as `RAW`, so the sheet does not
@@ -95,9 +97,8 @@ POST http://egress:8080/google-sheets/v4/spreadsheets/<sheet id>/values/<range>:
 {"values": [[<day>, <the ten figures>]]}
 ```
 
-The sheet id and the range are URL-encoded. The encoding used leaves `!` as it is, so the default
-range is sent as `Daily!A%3AK`. That is the form Google's documentation of the append call shows; it
-was not tried against Google.
+The sheet id and the range are URL-encoded. The encoding leaves `!` as it is and encodes `:`, so
+the default range is sent as `Daily!A%3AK`. It was not tried against Google.
 
 A forwarding proxy in place of the mock would have to map `/google-oauth` to
 `oauth2.googleapis.com` and `/google-sheets` to `sheets.googleapis.com`. None exists.
@@ -111,8 +112,8 @@ leave a row marked as deleted, holding the workflow and the trigger item only.
 
 **A run started from n8n's editor is different.** n8n 3.7.6 still writes its data to its database,
 the signed assertion and the access token included, and its clean-up removes it about an hour later
-(read in its code and observed in a scratch instance). The assertion is valid for five minutes and a
-Google access token for an hour. Reading it takes the owner's login or access to n8n's database.
+(that it is written was observed in a scratch instance; the removal is read in its code). The
+assertion is valid for five minutes and a Google access token for an hour. Reading it takes the owner's login or access to n8n's database.
 Such a run also claims the day, so that night's scheduled report is skipped, and in n8n 3.7.6 a
 manual run does not start the error workflow. Do not run this workflow by hand in the editor.
 
@@ -141,8 +142,9 @@ with the key, until it is deleted in the editor.
 
 ## Failures
 
-Each failure ends the run in a Stop and Error node with a fixed message. A node before it keeps
-only the day and the step, so that no answer, token or assertion reaches the message.
+Each failure ends the run in a Stop and Error node with a fixed message. Where an item could hold an
+answer, a token or an assertion, a node before the Stop node keeps only the day and, except after
+`Mark done`, the step.
 
 | Message                           | When                                                                                                                                                                                        |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -158,8 +160,8 @@ posts one alert: the workflow name `Nightly report`, the execution id, the last 
 `Stop: token`) and the message. When the application database cannot be used, the alert is posted
 but no row is written.
 
-The public run log shows a failed day under `google-workspace-apis` as `report for <day>` with
-`failed at <step>`. The failures view (`workflow-error-handling`) shows the same failure with the
+The public run log shows a day marked `error` under `google-workspace-apis` as
+`report for <day>` with `failed at <step>`. The failures view (`workflow-error-handling`) shows the same failure with the
 report's own message, for example `nightly report failed: token`.
 
 A failed day keeps its claim and is not retried. A run missed while the server is down is not made
@@ -207,14 +209,17 @@ or by a restart can leave the day `pending` with no alert (not tried).
 None of them is required, and a server that does not use the report needs no new line in `.env`.
 The first three are a group: all or none. A value of blanks only counts as not set.
 
-Encode the key file and put the output after the variable name:
+The key file that Google lets you download for a service account is JSON, not PEM. Take its
+`private_key` value into a PEM file first, then base64-encode that file on one line and put the
+output after the variable name:
 
 ```sh
+jq -r .private_key <downloaded file>.json > key.pem
 base64 < key.pem | tr -d '\n'
 ```
 
 ```sh
-GOOGLE_SERVICE_ACCOUNT_KEY_B64=<base64 of the key file>
+GOOGLE_SERVICE_ACCOUNT_KEY_B64=<base64 of key.pem>
 ```
 
 The value must decode to an RSA private key of at least 2048 bits, in PEM form. The email address

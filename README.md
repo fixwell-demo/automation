@@ -26,12 +26,12 @@ each part.
 | Inquiry intake with masking and AI classification in n8n       | live: submit the [contact form](https://site.fixwelldemo.com/contact/) with made-up details ([read first](docs/inquiry-intake.md#in-the-deployment)), see the [run log](https://flows.fixwelldemo.com/webhook/runs?skill=n8n-ai-inquiry-triage)                                         |
 | HubSpot contacts and deals created from inquiries              | live: submit the [contact form](https://site.fixwelldemo.com/contact/) with made-up details ([read first](docs/inquiry-intake.md#in-the-deployment)), see the [run log](https://flows.fixwelldemo.com/webhook/runs?skill=hubspot-crm-integration)                                       |
 | Slack alerts with action buttons                               | live: submit the [contact form](https://site.fixwelldemo.com/contact/) with made-up details ([read first](docs/inquiry-intake.md#in-the-deployment)), see the [run log](https://flows.fixwelldemo.com/webhook/runs?skill=slack-integration); handling the Acknowledge action is planned |
-| Google Sheets and Gmail steps                                  | nightly Sheets report deployed, first nightly run not seen yet; key and sheet access checked outside n8n; Gmail steps planned                                                                                                                                                           |
+| Google Sheets and Gmail steps                                  | live: a nightly report adds a row to a [public sheet](https://docs.google.com/spreadsheets/d/1Ad0BAUsDhi_Arv4YP9jymwqTVPxqEDz9mUOqOcCjYac/edit) ([read first](docs/nightly-report.md#in-the-deployment)); Gmail steps planned                                                           |
 | Inbound email processed over IMAP                              | live: mail `fixwelldemo+inquiries@gmail.com` ([read first](docs/mailbox-intake.md#in-the-deployment)), see the [run log](https://flows.fixwelldemo.com/webhook/runs?skill=inbound-email-imap)                                                                                           |
 | Sending domain with SPF, DKIM and DMARC                        | records published for the demo domain and checked by the script                                                                                                                                                                                                                         |
 | Error workflow, retries and a tested failure path              | deployed; tested locally against mocks                                                                                                                                                                                                                                                  |
 | Public run log with masked values                              | live at flows.fixwelldemo.com                                                                                                                                                                                                                                                           |
-| Application database with migrations and a reset to demo data  | deployed, holds the run log; reset tested locally                                                                                                                                                                                                                                       |
+| Application database with migrations and a reset to demo data  | deployed, holds the run log; the nightly reset ran there on 2026-12-26                                                                                                                                                                                                                  |
 
 Deployment to `flows.fixwelldemo.com` is automated from `main`
 ([docs/deployment.md](docs/deployment.md)). `showcase.yml` lists each feature and marks it
@@ -57,7 +57,8 @@ The deployment reads a Gmail mailbox of the demo.
 
 A scheduled workflow appends the day's figures, counts and an average duration, to a Google Sheet as
 a service account. It is optional and runs only with its variables set. Locally the mock server
-answers for Google. The deployment is set to call Google; its first nightly run has not been seen yet.
+answers for Google. The deployment writes to a
+[sheet anyone can view](https://docs.google.com/spreadsheets/d/1Ad0BAUsDhi_Arv4YP9jymwqTVPxqEDz9mUOqOcCjYac/edit).
 [The row, authentication, failures and limits](docs/nightly-report.md).
 
 ## Run log and errors

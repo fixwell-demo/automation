@@ -152,9 +152,9 @@ at the next deploy.
 
 On 2026-12-25 the deployment had every service but `ops-app` live, and one signed inquiry with
 fictional data was accepted: the Claude call, the HubSpot contact upsert and deal creation and the
-Slack message succeeded, and the mock answered for the operations app. The nightly report had not
-run there yet: outside n8n, Google accepted the service account's signed token request and the
-report sheet's heading row could be read, but no append has been tried.
+Slack message succeeded, and the mock answered for the operations app. The nightly report ran there
+for the first time at 23:50 UTC that day, and its row reached the Google sheet
+([details](nightly-report.md#in-the-deployment)).
 
 Later the same day the website's contact form posted to the deployment: one submission with
 made-up details was answered 202, the Claude, HubSpot and Slack calls succeeded, and the mock
@@ -366,6 +366,10 @@ holding the demo rows. Run between 23:50 and midnight UTC, it erases the outcome
 [nightly report](nightly-report.md#limits).
 The schedule is the server's and is not part of this repository. Details and exit codes are in
 [Run log, error handling and reset](runs-and-errors.md#reset).
+
+On 2026-12-26 the reset ran at 03:00 UTC in the deployment for the first time with this project and
+completed, and after it the website's three demo inquiries arrived and were processed. The server
+restarted itself for updates at 04:30 UTC, and the stack came back with six workflows published.
 
 The reset does not clear:
 

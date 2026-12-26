@@ -35,9 +35,9 @@ entries:
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=slack-integration
   - skill: google-workspace-apis
     title: Google Sheets and Gmail steps
-    status: planned
-    url:
-    try:
+    status: live
+    url: https://docs.google.com/spreadsheets/d/1Ad0BAUsDhi_Arv4YP9jymwqTVPxqEDz9mUOqOcCjYac/edit
+    try: 'Open the sheet, which gets one row a night at 23:50 UTC with the counts of the day. The run log shows the line of the report until the reset at 03:00 UTC and demo lines otherwise. Nothing you do changes the sheet, except that an inquiry sent between 03:00 and 23:50 UTC is counted in the row of that night.'
     source: workflows/nightly-report.json
     tests: tests/integration/nightly-report.test.ts
     runs: https://flows.fixwelldemo.com/webhook/runs?skill=google-workspace-apis
